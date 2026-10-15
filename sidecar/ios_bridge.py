@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 import importlib.metadata
 import json
 import logging
+import ipaddress
 import math
+import plistlib
 import re
 import sys
 
@@ -18,6 +20,8 @@ PROTOCOL_VERSION = 1
 PINNED_VERSION = "11.12.4"
 REFRESH_INTERVAL = 1.0
 LOCATION_ACK_TIMEOUT = 5.0
+# Up to four 2s Bonjour rounds plus lockdown handshakes; below the backend's 15s request limit.
+WIFI_DISCOVERY_TIMEOUT = 12
 PROTOCOL_OUT = sys.stdout
 # Third-party prints must never corrupt the protocol stream.
 sys.stdout = sys.stderr
@@ -25,10 +29,14 @@ logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
 
 from packaging.version import Version
 from pymobiledevice3 import usbmux
-from pymobiledevice3.exceptions import AlreadyMountedError
-from pymobiledevice3.lockdown import create_using_usbmux, get_mobdev2_lockdowns
+from pymobiledevice3.bonjour import browse_mobdev2, browse_remotepairing
+from pymobiledevice3.common import get_home_folder
+from pymobiledevice3.exceptions import AlreadyMountedError, RemotePairingCompletedError
+from pymobiledevice3.lockdown import create_using_tcp, create_using_usbmux
+from pymobiledevice3.pair_records import iter_remote_paired_identifiers
 from pymobiledevice3.remote import userspace_tunnel
-from pymobiledevice3.remote.tunnel_service import CoreDeviceTunnelProxy
+from pymobiledevice3.remote.tunnel_service import (CoreDeviceTunnelProxy, RemotePairingLockdownService,
+                                                   RemotePairingTunnelService)
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMounter, fetch_personalized_ddi
@@ -57,6 +65,76 @@ async def usb_lockdown(udid, autopair=False):
     return await create_using_usbmux(serial=udid, connection_type="USB", autopair=autopair, pair_timeout=20)
 
 
+def address_rank(address):
+    # Routable IPv4 first, then IPv6. Link-local addresses are unusable (rank 4):
+    # a cabled phone also advertises them over its USB network interface, which
+    # would confirm "Wi-Fi" only until the cable is unplugged.
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return 4
+    if ip.is_loopback or ip.is_link_local:
+        return 4
+    return 0 if ip.version == 4 else 1
+
+
+def wifi_addresses(answer):
+    return [address for address in sorted((item.full_ip for item in answer.addresses), key=address_rank)
+            if address_rank(address) < 4]
+
+
+async def browse_wifi(*browsers, rounds=4, timeout=2):
+    """Return {address: port} for routable addresses advertised on the network.
+
+    A phone's advertisements often list only its USB-link addresses and omit the
+    Wi-Fi one for a round, so browse a few short rounds until one appears. Each
+    browser is asked concurrently; ports come from the first browser listing an address.
+    """
+    found = {}
+    for _ in range(rounds):
+        for answers in await asyncio.gather(*(browse(timeout=timeout) for browse in browsers)):
+            for answer in answers:
+                for address in wifi_addresses(answer):
+                    found.setdefault(address, answer.port)
+        if found:
+            break
+    return found
+
+
+async def get_mobdev2_lockdowns(only_paired=True, timeout=2):
+    """Yield (address, lockdown) for trusted phones on Wi-Fi.
+
+    Upstream matches pair records to Bonjour names by Wi-Fi MAC, but iOS
+    advertises its Private Wi-Fi Address there while the record keeps the
+    hardware MAC, so a trusted phone is never found. Try each trusted record
+    instead; the lockdown session itself proves identity (callers check udid).
+    Lockdown listens on its fixed port, so a RemotePairing advertisement's
+    address serves as well as a mobdev2 one.
+    """
+    records = [plistlib.loads(file.read_bytes()) for file in get_home_folder().glob("*.plist")
+               if not file.name.startswith("remote_")]
+    if only_paired and not records:
+        return
+    yielded = set()
+    for address in await browse_wifi(browse_mobdev2, browse_remotepairing, timeout=timeout):
+        for record in records or [None]:
+            try:
+                lockdown = await asyncio.wait_for(
+                    create_using_tcp(hostname=address, autopair=False, pair_record=record), 3)
+            except Exception:
+                continue
+            if lockdown.udid in yielded:
+                # One working address per phone is enough.
+                await lockdown.close()
+                break
+            if only_paired and not lockdown.paired:
+                await lockdown.close()
+                continue
+            yielded.add(lockdown.udid)
+            yield address, lockdown
+            break
+
+
 # A request chooses its transport explicitly. Child tunnel tasks inherit this
 # context, while concurrent discovery and refresh tasks keep their own context.
 CONNECTION = ContextVar("ghost_connection", default="usb")
@@ -67,7 +145,7 @@ async def connection_lockdown(udid, autopair=False):
         return await usb_lockdown(udid, autopair=autopair)
     if not isinstance(udid, str) or not re.fullmatch(r"[A-Za-z0-9-]{8,80}", udid):
         raise ValueError("A specific iPhone identifier is required.")
-    async with asyncio.timeout(8):
+    async with asyncio.timeout(WIFI_DISCOVERY_TIMEOUT):
         async with aclosing(get_mobdev2_lockdowns(only_paired=True, timeout=2)) as devices:
             async for _address, lockdown in devices:
                 # Bonjour names and pairing records alone do not establish identity.
@@ -77,8 +155,38 @@ async def connection_lockdown(udid, autopair=False):
     raise ConnectionError("This trusted iPhone was not found on Wi-Fi. Unlock it, use the same network and enable Wi-Fi over USB first.")
 
 
+async def mount_developer_image(provider):
+    async with PersonalizedImageMounter(provider) as mounter:
+        if not await mounter.is_image_mounted("Personalized"):
+            # Keep potentially slow first-run download off the session event loop.
+            image, manifest, trustcache = await asyncio.to_thread(fetch_personalized_ddi)
+            with suppress(AlreadyMountedError):
+                await mounter.mount(image, manifest, trustcache)
+
+
+async def wifi_tunnel_service(udid):
+    """RemotePairing tunnel over Bonjour, authenticated by the record enable-wifi saved.
+
+    iOS resets CoreDeviceProxy over a network lockdown connection, so Wi-Fi cannot
+    reuse the USB tunnel provider. Pair-verify proves this host; connect() still
+    checks the tunnel's udid.
+    """
+    if udid not in set(iter_remote_paired_identifiers()):
+        raise ConnectionError("This iPhone is not set up for Wi-Fi yet. Connect it by USB and choose Switch to Wi-Fi.")
+    for address, port in (await browse_wifi(browse_remotepairing)).items():
+        service = RemotePairingTunnelService(udid, address, port)
+        try:
+            await asyncio.wait_for(service.connect(autopair=False), 5)
+            return service
+        except Exception:
+            await service.close()
+    raise ConnectionError("This trusted iPhone was not found on Wi-Fi. Unlock it, use the same network and enable Wi-Fi over USB first.")
+
+
 async def strict_usb_provider(serial, autopair, remotepairing_fallback=False):
     """Use only the requested transport; retain the pinned rootless tunnel lifecycle."""
+    if CONNECTION.get() == "wifi":
+        return await wifi_tunnel_service(serial), None
     lockdown = await connection_lockdown(serial, autopair=False)
     try:
         if not lockdown.paired:
@@ -122,7 +230,7 @@ class Bridge:
             seen = set()
             # Bound Bonjour discovery so an unreachable paired phone cannot hang a scan.
             try:
-                async with asyncio.timeout(8):
+                async with asyncio.timeout(WIFI_DISCOVERY_TIMEOUT):
                     async with aclosing(get_mobdev2_lockdowns(only_paired=True, timeout=2)) as devices:
                         async for _address, lockdown in devices:
                             async with lockdown:
@@ -153,9 +261,18 @@ class Bridge:
             # Cache the existing trusted record for authenticated Bonjour discovery.
             await lockdown.save_pair_record()
             await lockdown.set_enable_wifi_connections(True)
+            # The Wi-Fi tunnel needs a RemotePairing record. Pairing over trusted
+            # USB lockdown is promptless; completion means the record was saved.
+            pairing = await RemotePairingLockdownService.create(lockdown)
+            try:
+                await pairing.connect(autopair=True)
+            except RemotePairingCompletedError:
+                pass
+            finally:
+                await pairing.close()
         return {"enabled": True, "message": "Wi-Fi enabled. Keep both devices on the same network, then choose Wi-Fi in Ghost."}
 
-    async def prepare(self, udid):
+    async def prepare(self, udid, mount=True):
         async with await connection_lockdown(udid, autopair=True) as lockdown:
             if not lockdown.paired:
                 raise RuntimeError("Unlock the iPhone and trust this computer.")
@@ -163,12 +280,25 @@ class Bridge:
                 raise RuntimeError("This version requires iOS 17.4 or later.")
             if not await lockdown.get_developer_mode_status():
                 raise RuntimeError("Enable Developer Mode in Settings → Privacy & Security, restart, and confirm it.")
-            async with PersonalizedImageMounter(lockdown) as mounter:
-                if not await mounter.is_image_mounted("Personalized"):
-                    # Keep potentially slow first-run download off the session event loop.
-                    image, manifest, trustcache = await asyncio.to_thread(fetch_personalized_ddi)
-                    with suppress(AlreadyMountedError):
-                        await mounter.mount(image, manifest, trustcache)
+            if CONNECTION.get() == "usb":
+                await mount_developer_image(lockdown)
+                return {"ready": True, "message": "iPhone developer services are ready."}
+        # iOS refuses the image mounter over a Wi-Fi lockdown; mount through the
+        # tunnel instead. An existing session already holds the one-per-process
+        # tunnel, and a session for this phone proves the image is mounted.
+        if mount and not self.session:
+            tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing_fallback=False)
+            rsd = await tunnel.aopen()
+            try:
+                if rsd.udid != udid:
+                    raise RuntimeError("Connected iPhone does not match the selected device.")
+                await mount_developer_image(rsd)
+            finally:
+                try:
+                    await asyncio.wait_for(tunnel.aclose(), 8)
+                except BaseException as error:
+                    self.transport_error = error
+                    raise
         return {"ready": True, "message": "iPhone developer services are ready."}
 
     async def connect(self, udid):
@@ -190,13 +320,15 @@ class Bridge:
                 await self.fail_session(session, "iPhone developer connection ended. Location state is unknown.")
             else:
                 raise RuntimeError("Restore the active iPhone location before switching devices.")
-        await self.prepare(udid)
+        await self.prepare(udid, mount=False)
         stack = AsyncExitStack()
         try:
             tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing_fallback=False)
             rsd = await stack.enter_async_context(tunnel)
             if rsd.udid != udid:
                 raise RuntimeError("Connected iPhone does not match the selected device.")
+            if CONNECTION.get() == "wifi":
+                await mount_developer_image(rsd)
             dvt = await stack.enter_async_context(DvtProvider(rsd))
             location = await stack.enter_async_context(LocationSimulation(dvt))
         except BaseException:
@@ -402,6 +534,8 @@ async def main():
 
 
 if __name__ == "__main__":
+    if sys.version_info < (3, 13):
+        raise RuntimeError("This bridge requires Python 3.13+ for the Wi-Fi TLS-PSK tunnel.")
     if importlib.metadata.version("pymobiledevice3") != PINNED_VERSION:
         raise RuntimeError(f"This bridge requires pymobiledevice3 {PINNED_VERSION}.")
     asyncio.run(main())

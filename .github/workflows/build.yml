@@ -49,8 +49,8 @@ jobs:
         id: python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          # Last 3.12 release with macOS/Windows artifacts in actions/python-versions.
-          python-version: '3.12.10'
+          # 3.13+ is required for the iPhone Wi-Fi TLS-PSK tunnel.
+          python-version: '3.13.16'
           architecture: ${{ matrix.arch }}
       - name: Verify native runtime architecture
         run: node -e "if(process.platform!==process.env.GHOST_TARGET_PLATFORM || process.arch!==process.env.GHOST_TARGET_ARCH) throw new Error('Build host architecture does not match target')"

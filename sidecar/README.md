@@ -7,11 +7,11 @@ connection-disconnected event implementations.
 
 ## Build
 
-Use Python 3.12 on a native Windows x64, macOS Intel, or macOS Apple Silicon host:
+Use Python 3.13+ on a native Windows x64, macOS Intel, or macOS Apple Silicon host:
 
 ```sh
 # Optional when python3 / python is not the intended interpreter:
-GHOST_BUILD_PYTHON=/path/to/python3.12 node scripts/build-ios-sidecar.mjs
+GHOST_BUILD_PYTHON=/path/to/python3.13 node scripts/build-ios-sidecar.mjs
 ```
 
 PowerShell: set `$env:GHOST_BUILD_PYTHON = 'C:\path\python.exe'` before running
