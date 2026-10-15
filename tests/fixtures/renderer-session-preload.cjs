@@ -50,9 +50,10 @@ contextBridge.exposeInMainWorld('ghost', {
   switchToWifi: async deviceId => { calls.push({method: 'switchToWifi', deviceId}); state.preferences.connection = 'wifi'; state.devices = state.devices.map(d => ({...d, connection: 'wifi'})); if (state.session) state.session.connection = 'wifi'; return publish(); },
   connectWifi: async value => { calls.push({method: 'connectWifi', ...value}); return publish(); },
   getRoute: async () => plannedRoute || null,
-  planRoute: async stops => {
-    calls.push({method: 'planRoute', stops});
-    plannedRoute = {id: 'test-route', waypoints: stops, coordinates: [[-87.6233, 41.8827], [-87.6233, 41.89], [-87.63, 41.89]], distanceMeters: 1400, durationSeconds: 69.59, speedMph: 45};
+  planRoute: async value => {
+    const stops = value.stops;
+    calls.push({method: 'planRoute', stops, mode: value.mode});
+    plannedRoute = {id: 'test-route', waypoints: stops, coordinates: [[-87.6233, 41.8827], [-87.6233, 41.89], [-87.63, 41.89]], distanceMeters: 1400, durationSeconds: 69.59, mode: value.mode, speedMph: 45};
     return plannedRoute;
   },
   startRoute: async value => {

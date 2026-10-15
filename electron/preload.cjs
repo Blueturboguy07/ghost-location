@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld('ghost', Object.freeze({
   startRoute: value => invoke('startRoute', value),
   pauseRoute: () => invoke('pauseRoute'),
   resumeRoute: () => invoke('resumeRoute'),
+  updateRouteSpeed: mph => invoke('updateRouteSpeed', mph),
+  startWander: value => invoke('startWander', value),
   searchPlaces: query => invoke('searchPlaces', query),
   savePlace: place => invoke('savePlace', place),
   deletePlace: id => invoke('deletePlace', id),

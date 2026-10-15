@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.8
+
+- Choose Drive, Walk or Bus for routes. Walking routes use OpenStreetMap footpaths through the FOSSGIS OSRM foot router.
+- Set any speed in mph (drive 1–150, bus 1–80, walk 0.5–15); a running route accepts speed changes live and eases to them.
+- Natural stops: accelerate and brake gently, slow for corners based on road geometry, and stop at some lights, stop signs or crosswalks at real intersections from the routing service. Freeways are left free-flowing. Signal timing is simulated and seeded per route, so estimates match playback.
+- Bus mode waits for the bus at the start and stops at spaced bus stops near corners. This simulates a bus on the road route; it does not use transit schedules.
+- Optional waits at the start and at via stops, with meandering within an n-foot radius while waiting, and optional meandering at the destination.
+- Fixed locations can meander around the pin within a chosen radius, with irregular pauses.
+- Fix: Set location and Update location were disabled whenever the phone was connected over Wi-Fi.
+- Route time estimates include stops and waits.
+
 ## 0.1.7
 
 - Offer Switch to Wi-Fi after a working USB session when the computer has an active Wi-Fi interface.

@@ -155,6 +155,9 @@ try {
   assert.deepEqual(routeCalls.map(c => c.method), ['planRoute', 'startRoute', 'pauseRoute', 'resumeRoute']);
   assert.equal(routeCalls[1].deviceId, phone.id);
   assert.equal(routeCalls[1].routeId, 'test-route');
+  assert.equal(routeCalls[0].mode, 'drive', 'Planning sends the travel mode.');
+  assert.equal(routeCalls[1].profile.mode, 'drive'); assert.equal(typeof routeCalls[1].profile.speedMph, 'number');
+  assert.notEqual(await page.locator('#travel-speed').inputValue(), '', 'The live speed field shows the route speed.');
   const artifacts = path.join(root, 'artifacts'); await mkdir(artifacts, {recursive: true});
   await page.waitForTimeout(1000);
   await page.screenshot({path: path.join(artifacts, 'ghost-route-playback.png')});

@@ -5,7 +5,7 @@ place, drop a pin, or enter coordinates, then explicitly apply it to your select
 phone. Windows and macOS share one interface and use the appropriate iPhone or
 Android adapter.
 
-Current version: **0.1.7**. See [CHANGELOG.md](CHANGELOG.md) for the onboarding,
+Current version: **0.1.8**. See [CHANGELOG.md](CHANGELOG.md) for the onboarding,
 interface, Android cleanup, Windows packaging, recovery-record, and reconnection changes.
 
 ![Ghost following an example road route in Chicago](docs/images/ghost-route.png)
@@ -22,7 +22,8 @@ The downloads include the phone runtimes. No programming tools or Ghost account 
 ## Features
 
 
-- Road routes through up to 12 stops, 45 mph movement, one-second updates, Pause and Resume.
+- Drive, walk or bus routes through up to 12 stops, any mph, natural acceleration, corners and stops at real intersections, one-second updates, Pause and Resume.
+- Waits at the start or via stops, and meandering within an n-foot radius while waiting, at the destination, or around a fixed pin.
 - Interactive map, manual place search, draggable pin, and latitude/longitude input.
 - First-run Mac/Windows and iPhone/Android survey with a checklist tailored to all four USB configurations.
 - Saved places and recent selections stored locally.
@@ -37,8 +38,8 @@ The downloads include the phone runtimes. No programming tools or Ghost account 
 
 ## Development
 
-Use Node.js 24 LTS and npm. Python 3.12 or 3.13 is needed only to **build** the iPhone
-runtime. End users of a complete packaged release do not install Python, Node.js,
+Use Node.js 24 LTS and npm. Python 3.13+ is needed only to **build** the iPhone
+runtime (older versions build a sidecar whose Wi-Fi tunnel cannot connect). End users of a complete packaged release do not install Python, Node.js,
 Android Studio, or Appium Server.
 
 ```sh
@@ -140,10 +141,27 @@ stops, in order. **Plan road route** previews the driving route. **Start route**
 moves the selected phone to the first road point and begins playback.
 
 Ghost uses the open-source [OSRM](https://github.com/Project-OSRM/osrm-backend)
-routing service with OpenStreetMap roads. Pins snap to roads within 1 km; if no
-connected driving route exists, planning fails instead of drawing a straight line.
-The speed is fixed at **45 mph (20.1168 m/s)** along the full geometry, irrespective
-of traffic or speed limits. Location commands run every second in the desktop
+routing service with OpenStreetMap roads (Drive and Bus) or footpaths (Walk, via the
+FOSSGIS foot router). Pins snap to the network within 1 km; if no connected route
+exists, planning fails instead of drawing a straight line.
+
+**Movement** settings apply to the next route start; speed can also be changed while
+a route runs.
+
+- **Speed** in mph. Without natural stops the phone moves at exactly this speed.
+- **Natural stops** accelerate and brake at comfortable rates, slow for corners from
+  the road geometry (a 90° city corner is taken at about 12 mph), and stop at some
+  lights, stop signs or crosswalks. Stops are placed only at real intersections
+  reported by the router; freeways stay free-flowing. Which ones stop, and for how
+  long, is simulated and seeded per planned route, so the time estimate matches playback.
+- **Bus** waits for the bus at the start, then stops every few hundred feet (adjustable)
+  near corners with the doors open for a set time. It is not based on transit schedules.
+- **Wait at start / via stops**, with **Meander while waiting**: the phone ambles to
+  random points within the radius with irregular pauses, then returns to the route
+  before moving on. **Meander at the destination** keeps ambling after arrival.
+
+In Fixed location mode, **Meander around the pin** does the same around a single pin
+until you update or restore. Location commands run every second in the desktop
 backend, including while the window is minimized. The blue dot shows the last
 sent point, not an independently measured phone position. Android reuses Appium
 Settings' immediate update on each new target; its idle heartbeat remains two seconds.
@@ -202,11 +220,11 @@ For v0.1.7, a macOS arm64 build produces `Ghost-0.1.7-mac-arm64.dmg` and
 
 `.github/workflows/build.yml` defines separate native jobs for Windows x64
 (`windows-2025`), macOS Apple Silicon (`macos-15`), and macOS Intel
-(`macos-15-intel`). Each uses pinned Node.js 24.18.0 and Python 3.12.10, installs
+(`macos-15-intel`). Each uses pinned Node.js 24.18.0 and Python 3.13.16, installs
 the npm lockfile with `npm ci`, builds both phone runtimes, runs tests, and produces
 unsigned installers. Action implementations are pinned to commit hashes.
-The Python pin is the latest 3.12 build available for these macOS/Windows targets
-in GitHub's `actions/python-versions` manifest; newer 3.12 entries there are Linux-only.
+The Python pin is a 3.13 build available for these macOS/Windows targets in GitHub's
+`actions/python-versions` manifest; 3.13+ provides the TLS-PSK support the iPhone Wi-Fi tunnel needs.
 
 The prepack check verifies executable CPU types, the actual iOS executable and
 Python bundle, Android helper version/checksum, ADB files/checksums, license notices,
