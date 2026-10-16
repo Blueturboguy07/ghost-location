@@ -69,7 +69,7 @@ export class Router {
     const url = `${ENDPOINTS[routingProfile(profile.mode)]}/${coordinates}?overview=full&geometries=geojson&steps=true&alternatives=false&radiuses=${waypoints.map(() => 1000).join(';')}`;
     let data;
     try {
-      const response = await this.fetcher(url, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'GhostLocation/0.1.8', Accept: 'application/json' } });
+      const response = await this.fetcher(url, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'GhostLocation/0.1.9', Accept: 'application/json' } });
       if (!response.ok) throw new Error(`Routing service returned HTTP ${response.status}.`);
       const body = await response.text();
       if (body.length > 16_000_000) throw new Error('Route is too large. Choose a shorter path.');

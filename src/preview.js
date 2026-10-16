@@ -41,6 +41,8 @@ export function createPreviewBridge() {
     resumeRoute: desktopOnly,
     updateRouteSpeed: desktopOnly,
     startWander: desktopOnly,
+    pinLocation: desktopOnly,
+    playRouteOnPhone: desktopOnly,
     installRuntime: desktopOnly,
     searchPlaces: async () => { throw new Error('Place search is available in the desktop app. In this preview, click the map or enter coordinates to choose a place.'); },
     savePlace: async (place) => {

@@ -393,6 +393,72 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         mount.assert_awaited_once_with(rsd)
         tunnel.aclose.assert_awaited_once()
 
+    def standalone_patches(self, services=("com.apple.coredevice.locationservice",)):
+        rsd = SimpleNamespace(udid="phone", peer_info={"Services": {name: {} for name in services}})
+        tunnel = AsyncMock()
+        tunnel.__aenter__.return_value = rsd
+        service = AsyncMock()
+        service.__aenter__.return_value = service
+        return rsd, tunnel, service
+
+    async def test_pin_hands_over_from_live_stream_and_disconnects(self):
+        bridge, session, _ = self.connected_bridge()
+        rsd, tunnel, service = self.standalone_patches()
+        with patch.object(bridge, "prepare", AsyncMock()) as prepare, \
+                patch.object(bridge_module.userspace_tunnel, "UserspaceRsdTunnel", return_value=tunnel), \
+                patch.object(bridge_module, "CoreDeviceService", return_value=service):
+            result = await bridge.dispatch("pin", {"udid": "phone", "latitude": 42, "longitude": -71.5})
+        self.assertTrue(result["applied"])
+        self.assertIsNone(bridge.session)
+        session["location"].clear.assert_not_awaited()
+        prepare.assert_awaited_once_with("phone", mount=True)
+        feature, payload = service.invoke.await_args.args
+        self.assertEqual(payload, {"latitude": 42.0, "longitude": -71.5})
+        self.assertIsInstance(payload["latitude"], float)
+        self.assertEqual(service.invoke.await_args.kwargs["action_identifier"], "com.apple.coredevice.action.setsimulatedlocation")
+        tunnel.__aexit__.assert_awaited_once()
+
+    async def test_play_sends_route_and_validates_points(self):
+        bridge = bridge_module.Bridge()
+        rsd, tunnel, service = self.standalone_patches()
+        with patch.object(bridge, "prepare", AsyncMock()), \
+                patch.object(bridge_module.userspace_tunnel, "UserspaceRsdTunnel", return_value=tunnel), \
+                patch.object(bridge_module, "CoreDeviceService", return_value=service):
+            with self.assertRaises(ValueError):
+                await bridge.dispatch("play", {"udid": "phone", "waypoints": [[1, 2], [91, 2]], "speed": 5})
+            with self.assertRaises(ValueError):
+                await bridge.dispatch("play", {"udid": "phone", "waypoints": [[1, 2], [1, 3]], "speed": 0})
+            service.invoke.assert_not_awaited()
+            await bridge.dispatch("play", {"udid": "phone", "waypoints": [[1, 2], [1.5, 2.5]], "speed": 15.6})
+        payload = service.invoke.await_args.args[1]
+        self.assertEqual(payload["pacing"], {"interval": {"_0": 1.0}})
+        self.assertEqual(payload["waypoints"][1], {"latitude": 1.5, "longitude": 2.5})
+        self.assertEqual(service.invoke.await_args.kwargs["action_identifier"], "com.apple.coredevice.action.startlocationsimulation")
+
+    async def test_unpin_without_location_service_explains_and_closes_tunnel(self):
+        bridge = bridge_module.Bridge()
+        rsd, tunnel, service = self.standalone_patches(services=())
+        with patch.object(bridge, "prepare", AsyncMock()), \
+                patch.object(bridge_module.userspace_tunnel, "UserspaceRsdTunnel", return_value=tunnel), \
+                patch.object(bridge_module, "CoreDeviceService", return_value=service):
+            with self.assertRaisesRegex(RuntimeError, "cannot keep a location"):
+                await bridge.dispatch("unpin", {"udid": "phone"})
+        tunnel.__aexit__.assert_awaited_once()
+        self.assertIsNone(bridge.transport_error)
+
+    async def test_large_xpc_messages_are_split_into_16k_frames(self):
+        written = []
+        connection = SimpleNamespace(next_message_id={bridge_module.remotexpc.ROOT_CHANNEL: 7},
+                                     writer=SimpleNamespace(write=written.append, drain=AsyncMock()))
+        waypoints = [{"latitude": 1.0, "longitude": 2.0}] * 600
+        await bridge_module.remotexpc.RemoteXPCConnection.send_request(connection, {"waypoints": waypoints})
+        self.assertGreater(len(written), 1)
+        expected = bridge_module.remotexpc.create_xpc_wrapper({"waypoints": waypoints}, message_id=7, wanting_reply=False)
+        # 9-byte HTTP/2 frame headers carry at most 16 KB each and rejoin to the original message.
+        self.assertTrue(all(len(raw) - 9 <= 16384 for raw in written))
+        self.assertEqual(b"".join(raw[9:] for raw in written), expected)
+        self.assertEqual(connection.next_message_id[bridge_module.remotexpc.ROOT_CHANNEL], 8)
+
     async def test_enabling_wifi_preserves_same_phone_usb_stream(self):
         bridge, session, _ = self.connected_bridge(refresh_interval=0.005)
         lockdown = AsyncMock()

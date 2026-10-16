@@ -28,7 +28,10 @@ export class Controller extends EventEmitter {
     const saved = await this.store.load();
     Object.assign(this.state, saved, { warning: this.store.warning });
     for (const adapter of Object.values(this.adapters)) adapter.connection = this.state.preferences.connection === 'wifi' ? 'wifi' : 'usb';
-    if (this.state.session) {
+    if (this.state.session?.status === 'pinned') {
+      // The phone holds a pinned location or route by itself; nothing to recover.
+      this.state.session.autoReconnect = false;
+    } else if (this.state.session) {
       this.state.session.status = 'unknown';
       this.state.session.id ||= randomUUID();
       this.state.session.autoReconnect = false;
@@ -299,6 +302,8 @@ export class Controller extends EventEmitter {
       this.resumeSessionId = wasLive ? current.id : null;
       this.retryAt = 0; this.retryAttempts = 0;
       try {
+        // A location the phone holds by itself would outlive this live session.
+        if (previous?.detached) await this.adapters[device.platform].unpin(device);
         if (recovering) await this.adapters[device.platform].reset?.(device);
         const result = await this.adapters[device.platform].set(device, { ...point, sessionId: current.id, reconnecting: Boolean(recovering) });
         if (this.closing) throw new Error('Ghost is closing; this session must be checked when it reopens.');
@@ -313,6 +318,60 @@ export class Controller extends EventEmitter {
         this.scheduleRetry(current);
         await this.persist(); throw error;
       }
+    });
+  }
+  // Hand the location to the phone itself (iPhone CoreDevice simulation), so it
+  // survives unplugging. No refresh loop and no reconnects: the phone owns it now.
+  async detachLocation(device, fields, send) {
+    if (device.platform !== 'ios' || typeof this.adapters.ios?.pin !== 'function') throw new Error('Only an iPhone can keep a location after unplugging. Android already keeps its pin.');
+    const previous = this.state.session;
+    if (previous && previous.deviceId !== device.id) throw new Error('Restore the previous phone session before setting another location.');
+    this.pauseRouteMotion();
+    const current = { id: randomUUID(), deviceId: device.id, platform: device.platform, deviceName: device.name, serial: device.serial, connection: device.connection, ...fields, status: 'applying', autoReconnect: false, refreshCount: 0, lastRefreshAt: null, message: 'Handing the location to your iPhone…', startedAt: new Date(this.now()).toISOString() };
+    this.state.session = current;
+    try { await this.persist(); }
+    catch (error) { this.state.session = previous; throw error; }
+    this.state.route = null; this.motion = null;
+    this.resumeSessionId = null; this.retryAt = 0; this.retryAttempts = 0;
+    this.notify();
+    try {
+      await send();
+      if (this.closing) throw new Error('Ghost is closing; this session must be checked when it reopens.');
+      current.status = 'pinned';
+      current.lastRefreshAt = new Date(this.now()).toISOString();
+      current.message = current.detached === 'route'
+        ? `Your iPhone is playing the route by itself at ${current.speedMph} mph and stops at the destination. You can unplug it. To restore, connect it again.`
+        : 'Your iPhone holds this location by itself. You can unplug it. To restore, connect it again.';
+      this.deviceMisses.delete(device.id);
+      await this.persist(); return this.snapshot();
+    } catch (error) {
+      current.status = 'unknown';
+      current.message = `Could not confirm the location: ${error.message} You can retry on this phone or use Restore.`;
+      await this.persist(); throw error;
+    }
+  }
+  async pinLocation(input) {
+    const point = place(input);
+    return this.exclusive(async () => {
+      const device = this.device(input.deviceId);
+      await this.detachLocation(device, { ...point, detached: 'pin' }, () => this.adapters.ios.pin(device, point));
+      this.state.recentPlaces = [{ id: randomUUID(), ...point, usedAt: new Date().toISOString() }, ...this.state.recentPlaces.filter(p => p.latitude !== point.latitude || p.longitude !== point.longitude)].slice(0, 12);
+      await this.persist();
+    });
+  }
+  async playRouteOnPhone({ deviceId, routeId, profile: input } = {}) {
+    const route = this.plannedRoute;
+    if (!route || route.id !== routeId) throw new Error('Plan the route before starting.');
+    if (this.routeLocked()) throw new Error('Restore real location before starting another route.');
+    const profile = motionProfile(input);
+    if (routingProfile(profile.mode) !== routingProfile(route.mode || 'drive')) throw new Error(`Plan the route again for ${profile.mode === 'walk' ? 'walking' : 'roads'}.`);
+    const speedMps = profile.speedMph * MPS_PER_MPH;
+    const end = route.waypoints.at(-1);
+    return this.exclusive(async () => {
+      const device = this.device(deviceId);
+      const fields = { latitude: end.latitude, longitude: end.longitude, label: `Route to ${end.label}`, detached: 'route', mode: profile.mode, speedMph: profile.speedMph,
+        arrivesAt: new Date(this.now() + route.distanceMeters / speedMps * 1000).toISOString() };
+      await this.detachLocation(device, fields, () => this.adapters.ios.play(device, { waypoints: phoneWaypoints(this.routePath), speedMps }));
     });
   }
   async stopLocation() {
@@ -331,14 +390,19 @@ export class Controller extends EventEmitter {
       let device;
       try { device = this.device(session.deviceId); }
       catch (error) {
+        // The phone still holds its own pin; only a connection is missing.
+        if (session.status === 'pinned') throw new Error('Connect this iPhone again to restore its real location.');
         session.status = 'unknown'; session.message = 'Automatic reconnect is paused. Connect this phone to stop its location simulation.';
         await this.persist(); throw error;
       }
       session.status = 'stopping'; session.message = 'Asking the phone to resume real location…';
       await this.persist(); this.notify();
       try {
-        if (recovering) await this.adapters[device.platform].reset?.(device);
-        await this.adapters[device.platform].clear(device);
+        if (session.detached) await this.adapters[device.platform].unpin(device);
+        else {
+          if (recovering) await this.adapters[device.platform].reset?.(device);
+          await this.adapters[device.platform].clear(device);
+        }
         this.state.session = null; await this.persist(); this.state.route = null; this.motion = null; return this.snapshot();
       } catch (error) {
         this.state.session = session;
@@ -349,7 +413,7 @@ export class Controller extends EventEmitter {
   }
   async sessionEnded({ deviceId, sessionId, error, retry = true }) {
     const current = this.state.session;
-    if (current?.deviceId !== deviceId || (sessionId && sessionId !== current.id) || current.status === 'stopping') return;
+    if (current?.deviceId !== deviceId || (sessionId && sessionId !== current.id) || ['stopping', 'pinned'].includes(current.status)) return;
     this.pauseRouteMotion('Connection interrupted. Resume the route after this phone reconnects.');
     if (!retry) this.resumeSessionId = null;
     current.autoReconnect = this.canResume(current);
@@ -609,4 +673,34 @@ export class Controller extends EventEmitter {
     if (this.scanning) await this.scanning.catch(() => {});
     await Promise.allSettled(Object.values(this.adapters).map(adapter => adapter.dispose(options)));
   }
+}
+
+// Route vertices for the phone's own playback, as [latitude, longitude] pairs. The phone
+// accepts a few thousand points, so straight stretches are simplified (Douglas-Peucker)
+// with the smallest tolerance that fits, which keeps every real corner.
+export function phoneWaypoints(path, limit = 3000) {
+  const coords = path.coordinates, origin = coords[0];
+  const scale = 111320 * Math.cos(origin[1] * Math.PI / 180);
+  const xy = coords.map(([longitude, latitude]) => [(((longitude - origin[0] + 540) % 360) - 180) * scale, (latitude - origin[1]) * 111320]);
+  const offset = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy;
+    const t = length ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length)) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  };
+  const simplify = tolerance => {
+    const keep = new Uint8Array(coords.length); keep[0] = keep[coords.length - 1] = 1;
+    const stack = [[0, coords.length - 1]];
+    while (stack.length) {
+      const [first, last] = stack.pop();
+      let farthest = -1, distance = tolerance;
+      for (let i = first + 1; i < last; i++) { const d = offset(xy[i], xy[first], xy[last]); if (d > distance) { distance = d; farthest = i; } }
+      if (farthest > 0) { keep[farthest] = 1; stack.push([first, farthest], [farthest, last]); }
+    }
+    return coords.filter((_, i) => keep[i]);
+  };
+  let tolerance = 1, points = simplify(tolerance);
+  while (points.length > limit) points = simplify(tolerance *= 2);
+  // Six decimals is about 10 cm, and keeps a long route's request compact.
+  const round = value => Math.round(value * 1e6) / 1e6;
+  return points.map(([longitude, latitude]) => [round(latitude), round(longitude)]);
 }

@@ -462,3 +462,67 @@ test('idle USB handoff selects verified Wi-Fi without sending any location', asy
   assert.equal(c.state.session, null); assert.equal(c.state.devices[0].serial, wifiPhone.serial);
   assert.deepEqual(calls, ['persist']);
 });
+
+test('an iPhone pin handed to the phone survives disconnects and restarts until restored', async () => {
+  const iosPhone = { ...phone, id: 'ios:PHONE123456', serial: 'PHONE123456', platform: 'ios' };
+  let devices = [iosPhone];
+  const calls = [], data = defaults();
+  const store = { load: async () => structuredClone(data), save: async value => Object.assign(data, structuredClone(value)) };
+  const adapter = { status: async () => ({ available: true }), list: async () => devices, dispose: async () => {},
+    set: async () => { calls.push('set'); return {}; }, clear: async () => calls.push('clear'), reset: async () => calls.push('reset'),
+    pin: async (device, value) => calls.push(['pin', value.latitude]), play: async (device, value) => calls.push(['play', value.waypoints.length, value.speedMps]), unpin: async () => calls.push('unpin') };
+  const c = new Controller({ adapters: { ios: adapter }, store }); await c.init();
+  await c.pinLocation({ ...point, latitude: 12, deviceId: iosPhone.id });
+  assert.deepEqual(calls, [['pin', 12]]);
+  assert.equal(c.state.session.status, 'pinned'); assert.equal(c.state.session.detached, 'pin');
+  devices = []; await c.scanDevices(); await c.scanDevices();
+  await c.sessionEnded({ deviceId: iosPhone.id, error: 'cable out' });
+  assert.equal(c.state.session.status, 'pinned');
+  const reopened = new Controller({ adapters: { ios: adapter }, store }); await reopened.init();
+  assert.equal(reopened.state.session.status, 'pinned');
+  await assert.rejects(reopened.stopLocation(), /Connect this iPhone again/);
+  assert.equal(reopened.state.session.status, 'pinned');
+  devices = [iosPhone]; await reopened.scanDevices();
+  // A live location replaces the phone's own pin rather than layering on top of it.
+  calls.length = 0; await reopened.applyLocation({ ...point, deviceId: iosPhone.id });
+  assert.deepEqual(calls.slice(0, 1), ['unpin']); assert.equal(reopened.state.session.status, 'active');
+  calls.length = 0; await reopened.pinLocation({ ...point, deviceId: iosPhone.id });
+  await reopened.stopLocation();
+  assert.deepEqual(calls, [['pin', 0], 'unpin']); assert.equal(reopened.state.session, null);
+});
+
+test('a planned route can be played by the iPhone itself at a steady speed', async () => {
+  const iosPhone = { ...phone, id: 'ios:PHONE123456', serial: 'PHONE123456', platform: 'ios' };
+  const calls = [], data = defaults();
+  const store = { load: async () => structuredClone(data), save: async value => Object.assign(data, structuredClone(value)) };
+  const adapter = { status: async () => ({ available: true }), list: async () => [iosPhone], dispose: async () => {}, set: async () => ({}), clear: async () => {},
+    pin: async () => {}, unpin: async () => {}, play: async (device, value) => calls.push(value) };
+  const coordinates = Array.from({ length: 101 }, (_, i) => [0, i * 0.00001]);
+  const router = { plan: async () => ({ id: 'r1', mode: 'drive', waypoints: [{ latitude: 0, longitude: 0, label: 'A' }, { latitude: 0.001, longitude: 0, label: 'B' }], coordinates, distanceMeters: 111.2, features: { waypoints: [], intersections: [] } }) };
+  const c = new Controller({ adapters: { ios: adapter }, store, router, now: () => Date.parse('2026-10-15T12:00:00Z') }); await c.init();
+  await c.planRoute({ stops: [{}, {}], mode: 'drive' });
+  await c.playRouteOnPhone({ deviceId: iosPhone.id, routeId: 'r1', profile: { mode: 'drive', speedMph: 10 } });
+  const [{ waypoints, speedMps }] = calls;
+  assert.ok(Math.abs(speedMps - 4.4704) < 1e-9);
+  assert.deepEqual(waypoints[0], [0, 0]); assert.deepEqual(waypoints.at(-1), [0.001, 0]);
+  assert.equal(waypoints.length, 2, 'a straight line needs only its ends');
+  assert.equal(c.state.session.status, 'pinned'); assert.equal(c.state.session.label, 'Route to B');
+  assert.equal(c.state.session.arrivesAt, new Date(Date.parse('2026-10-15T12:00:00Z') + 111.2 / 4.4704 * 1000).toISOString());
+  assert.equal(c.state.route, null);
+});
+
+test('phone route simplification keeps corners and fits the point limit', async () => {
+  const { phoneWaypoints } = await import('../backend/controller.mjs');
+  const { measurePath } = await import('../backend/routing.mjs');
+  // East along a street, a right-angle corner, then north; with 1 m GPS-like noise.
+  const coordinates = [];
+  for (let i = 0; i <= 2000; i++) coordinates.push([i * 0.00001 + (i % 2) * 0.000002, 0]);
+  for (let i = 1; i <= 2000; i++) coordinates.push([0.02, i * 0.00001]);
+  const points = phoneWaypoints(measurePath(coordinates));
+  assert.ok(points.length < 20);
+  assert.ok(points.some(([latitude, longitude]) => latitude === 0 && longitude === 0.02), 'the corner survives');
+  // A long winding road with more corners than the limit allows.
+  const winding = measurePath(Array.from({ length: 20000 }, (_, i) => [i * 0.00005, 0.0005 * Math.sin(i / 15)]));
+  const capped = phoneWaypoints(winding, 3000);
+  assert.ok(capped.length <= 3000 && capped.length > 500, String(capped.length));
+});

@@ -22,6 +22,15 @@ REFRESH_INTERVAL = 1.0
 LOCATION_ACK_TIMEOUT = 5.0
 # Up to four 2s Bonjour rounds plus lockdown handshakes; below the backend's 15s request limit.
 WIFI_DISCOVERY_TIMEOUT = 12
+# CoreDevice location simulation (what `devicectl device simulate location` uses) runs on
+# the phone itself: a pin or route keeps going after the computer disconnects.
+STANDALONE_SERVICE = "com.apple.coredevice.locationservice"
+STANDALONE_FEATURE = "com.apple.coredevice.feature.simulatelocation"
+STANDALONE_ACTIONS = {"pin": "setsimulatedlocation", "play": "startlocationsimulation", "unpin": "clearsimulatedlocation"}
+# 3000 points (a ~180 KB XPC message) is the largest route verified on a phone.
+MAX_PLAY_WAYPOINTS = 3000
+MAX_REQUEST_BYTES = 1_000_000
+HTTP2_MAX_FRAME = 16384
 PROTOCOL_OUT = sys.stdout
 # Third-party prints must never corrupt the protocol stream.
 sys.stdout = sys.stderr
@@ -34,7 +43,8 @@ from pymobiledevice3.common import get_home_folder
 from pymobiledevice3.exceptions import AlreadyMountedError, RemotePairingCompletedError
 from pymobiledevice3.lockdown import create_using_tcp, create_using_usbmux
 from pymobiledevice3.pair_records import iter_remote_paired_identifiers
-from pymobiledevice3.remote import userspace_tunnel
+from pymobiledevice3.remote import remotexpc, userspace_tunnel
+from pymobiledevice3.remote.core_device.core_device_service import CoreDeviceService
 from pymobiledevice3.remote.tunnel_service import (CoreDeviceTunnelProxy, RemotePairingLockdownService,
                                                    RemotePairingTunnelService)
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
@@ -45,6 +55,31 @@ from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMount
 def emit(value):
     PROTOCOL_OUT.write(json.dumps(value, ensure_ascii=True) + "\n")
     PROTOCOL_OUT.flush()
+
+
+def coordinate(lat, lon):
+    if (isinstance(lat, bool) or isinstance(lon, bool) or
+            not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)) or
+            not math.isfinite(lat) or not math.isfinite(lon) or abs(lat) > 90 or abs(lon) > 180):
+        raise ValueError("Invalid latitude or longitude.")
+    # XPC encodes Python ints as int64; CoreDevice decodes doubles.
+    return {"latitude": float(lat), "longitude": float(lon)}
+
+
+def standalone_input(method, params):
+    if method == "pin":
+        return coordinate(params.get("latitude"), params.get("longitude"))
+    if method == "play":
+        waypoints, speed = params.get("waypoints"), params.get("speed")
+        if not isinstance(waypoints, list) or not 2 <= len(waypoints) <= MAX_PLAY_WAYPOINTS:
+            raise ValueError("A phone route needs between 2 and 3000 points.")
+        if isinstance(speed, bool) or not isinstance(speed, (int, float)) or not 0.1 <= speed <= 100:
+            raise ValueError("Route speed must be between 0.1 and 100 metres per second.")
+        points = [coordinate(*point) if isinstance(point, list) and len(point) == 2 else coordinate(None, None)
+                  for point in waypoints]
+        # Update once a second, like the live session; the phone interpolates between points.
+        return {"pacing": {"interval": {"_0": 1.0}}, "speed": float(speed), "waypoints": points}
+    return {}
 
 
 def explain(error):
@@ -200,6 +235,21 @@ async def strict_usb_provider(serial, autopair, remotepairing_fallback=False):
 userspace_tunnel._create_no_root_tunnel_provider = strict_usb_provider
 
 
+async def send_request_in_frames(self, data, wanting_reply=False):
+    # Upstream writes each XPC message as one HTTP/2 DATA frame, and the phone rejects
+    # frames over 16 KB ("too large frame size"). A route needs several frames.
+    wrapper = remotexpc.create_xpc_wrapper(data, message_id=self.next_message_id[remotexpc.ROOT_CHANNEL],
+                                           wanting_reply=wanting_reply)
+    for offset in range(0, len(wrapper), HTTP2_MAX_FRAME):
+        self.writer.write(remotexpc.DataFrame(stream_id=remotexpc.ROOT_CHANNEL,
+                                              data=wrapper[offset:offset + HTTP2_MAX_FRAME]).serialize())
+    await self.writer.drain()
+    self.next_message_id[remotexpc.ROOT_CHANNEL] += 1
+
+
+remotexpc.RemoteXPCConnection.send_request = send_request_in_frames
+
+
 class Bridge:
     def __init__(self, refresh_interval=REFRESH_INTERVAL, acknowledgement_timeout=LOCATION_ACK_TIMEOUT):
         self.session = None
@@ -344,6 +394,36 @@ class Bridge:
         session["watcher"] = asyncio.create_task(self.watch_session(session))
         return session
 
+    async def standalone(self, udid, method, payload):
+        """Run one CoreDevice location command over a short-lived tunnel, then disconnect."""
+        if self.session:
+            if self.session["udid"] != udid:
+                raise RuntimeError("Restore the active iPhone location before switching devices.")
+            # The tunnel is one per process. Hand the location over from the live DVT stream.
+            await self.close_session(clear=False)
+        if self.transport_error:
+            raise RuntimeError("The previous iPhone transport did not close completely. Reset the connection to retry.")
+        await self.prepare(udid, mount=CONNECTION.get() == "usb")
+        stack = AsyncExitStack()
+        try:
+            tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing_fallback=False)
+            rsd = await stack.enter_async_context(tunnel)
+            if rsd.udid != udid:
+                raise RuntimeError("Connected iPhone does not match the selected device.")
+            if CONNECTION.get() == "wifi":
+                await mount_developer_image(rsd)
+            if STANDALONE_SERVICE not in rsd.peer_info.get("Services", {}):
+                raise RuntimeError("This iPhone cannot keep a location by itself. Update iOS, or keep the phone connected.")
+            service = await stack.enter_async_context(CoreDeviceService(rsd, STANDALONE_SERVICE))
+            await asyncio.wait_for(service.invoke(STANDALONE_FEATURE, payload,
+                                                  action_identifier=f"com.apple.coredevice.action.{STANDALONE_ACTIONS[method]}"), 20)
+        finally:
+            try:
+                await asyncio.wait_for(stack.aclose(), 8)
+            except BaseException as error:
+                self.transport_error = error
+                raise
+
     def session_usable(self, session):
         # _closed is pinned 11.12.4's immediate close flag; wait_disconnected()
         # only completes after socket/channel cleanup, which can take seconds.
@@ -456,10 +536,7 @@ class Bridge:
                 return await self.prepare(params.get("udid"))
             if method == "set":
                 lat, lon = params.get("latitude"), params.get("longitude")
-                if (isinstance(lat, bool) or isinstance(lon, bool) or
-                    not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)) or
-                    not math.isfinite(lat) or not math.isfinite(lon) or abs(lat) > 90 or abs(lon) > 180):
-                    raise ValueError("Invalid latitude or longitude.")
+                coordinate(lat, lon)
                 session_id = params.get("sessionId")
                 if session_id is not None and (not isinstance(session_id, str) or len(session_id) > 200):
                     raise ValueError("Invalid location session identifier.")
@@ -479,6 +556,12 @@ class Bridge:
                 except BaseException:
                     await self.fail_session(session, "Location update failed. Location state is unknown; reconnect to restore it.")
                     raise
+            if method in STANDALONE_ACTIONS:
+                await self.standalone(params.get("udid"), method, standalone_input(method, params))
+                messages = {"pin": "The iPhone holds this location by itself. You can unplug it.",
+                            "play": "The iPhone is playing the route by itself. You can unplug it.",
+                            "unpin": "Restore command sent to the iPhone."}
+                return {"applied": method != "unpin", "cleared": method == "unpin", "message": messages[method]}
             if method == "clear":
                 session = await self.connect(params.get("udid"))
                 try:
@@ -515,7 +598,8 @@ async def main():
                 break
             request = {}
             try:
-                if len(line) > 32768:
+                # A phone-played route carries up to 20000 points (about 1 MB).
+                if len(line) > MAX_REQUEST_BYTES:
                     raise ValueError("Request is too large.")
                 request = json.loads(line)
                 if not isinstance(request, dict) or not isinstance(request.get("params", {}), dict):

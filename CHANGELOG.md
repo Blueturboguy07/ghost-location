@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.9
+
+- iPhone unplugged mode. **Keep after unplugging** hands a fixed pin to the phone's own CoreDevice location simulation, so it stays after you unplug or quit Ghost, until you restore it. **Play on the iPhone so you can unplug** sends a planned route that the phone plays by itself at a steady speed.
+- Large CoreDevice messages are split into 16 KB HTTP/2 frames. Phone-played routes are simplified to at most 3000 points while keeping corners.
+- Dark mode, including a darkened map. It follows the system by default, and Settings → Appearance can force Light or Dark.
+- The settings footer shows the current version.
+
 ## 0.1.8
 
 - Choose Drive, Walk or Bus for routes. Walking routes use OpenStreetMap footpaths through the FOSSGIS OSRM foot router.

@@ -24,6 +24,8 @@ The downloads include the phone runtimes. No programming tools or Ghost account 
 
 - Drive, walk or bus routes through up to 12 stops, any mph, natural acceleration, corners and stops at real intersections, one-second updates, Pause and Resume.
 - Waits at the start or via stops, and meandering within an n-foot radius while waiting, at the destination, or around a fixed pin.
+- iPhone **unplugged mode**: the phone keeps a pin, or drives a whole route by itself, after you unplug or quit Ghost.
+- Light and dark appearance, following the system or set in Settings.
 - Interactive map, manual place search, draggable pin, and latitude/longitude input.
 - First-run Mac/Windows and iPhone/Android survey with a checklist tailored to all four USB configurations.
 - Saved places and recent selections stored locally.
@@ -132,6 +134,26 @@ automatically resumed on startup. A different usable phone instead triggers the
 unresolved-record cleanup described above.
 An iPhone restart is a further recovery step if its developer simulation becomes
 stuck.
+
+## Unplugged mode (iPhone)
+
+Normally Ghost streams the location to the phone every second, so the phone must stay
+connected by USB or Wi-Fi. On an iPhone, **Keep after unplugging** (Fixed location) and
+**Play on the iPhone so you can unplug** (Route) instead hand the work to the phone. They use
+Apple's CoreDevice location simulation, the same service as `xcrun devicectl device
+simulate location`. Ghost sends one command and then disconnects:
+
+- A pinned location stays until you **Restore** it. To restore, connect the phone again
+  over USB or Wi-Fi. Quitting Ghost leaves the pin in place, even with Restore on quit
+  turned on.
+- A route plays on the phone at one steady speed and then stays at the destination.
+  Natural stops, waits, meandering and live speed changes need the streamed mode.
+  Ghost simplifies the route to at most 3000 points, keeping its corners.
+- Setting a streamed location, or restoring, first clears the phone's own simulation.
+
+The location stayed in place after disconnecting when tested on iOS 26 (USB). It has
+not been tested whether a pin survives an iPhone restart. Android already keeps its
+pin without the cable through Appium Settings.
 
 ## Route playback
 

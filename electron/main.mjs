@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, protocol, net, session, dialog, Menu, shell, powerMonitor, powerSaveBlocker } from 'electron';
+import { app, BrowserWindow, ipcMain, protocol, net, session, dialog, Menu, shell, powerMonitor, powerSaveBlocker, nativeTheme } from 'electron';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
@@ -70,6 +70,8 @@ async function boot() {
     resumeRoute: () => controller.resumeRoute(),
     updateRouteSpeed: value => controller.updateRouteSpeed(value),
     startWander: value => controller.startWander(value),
+    pinLocation: value => controller.pinLocation(value),
+    playRouteOnPhone: value => controller.playRouteOnPhone(value),
     searchPlaces: query => { geocoder.configure(controller.state.preferences.geocoderUrl || 'https://photon.komoot.io/api/'); return geocoder.search(query); },
     savePlace: value => controller.savePlace(value),
     deletePlace: id => controller.deletePlace(id),
@@ -94,7 +96,7 @@ async function boot() {
   });
 
   window = new BrowserWindow({
-    width: 1440, height: 940, minWidth: 960, minHeight: 680, backgroundColor: '#f8f9fb', show: false,
+    width: 1440, height: 940, minWidth: 960, minHeight: 680, backgroundColor: nativeTheme.shouldUseDarkColors ? '#141518' : '#f8f9fb', show: false,
     title: 'Ghost — Your location, on your terms', titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 22 },
     ...(process.platform === 'win32' ? { titleBarOverlay: { color: '#f8f9fb', symbolColor: '#1d1d1f', height: 58 } } : {}),
     webPreferences: { preload: path.join(rootPath, 'electron/preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true }
@@ -139,7 +141,8 @@ async function finishQuit() {
     await dialog.showMessageBox(window, { type: 'info', message: 'A device operation is still running.', detail: 'Wait for it to finish before closing Ghost.', buttons: ['Keep Ghost open'] });
     return;
   }
-  if (controller.state.session && controller.state.preferences.restoreOnQuit) {
+  // A pin the iPhone holds by itself is meant to outlive Ghost; leave it in place.
+  if (controller.state.session && controller.state.session.status !== 'pinned' && controller.state.preferences.restoreOnQuit) {
     try { await controller.stopLocation(); }
     catch (error) {
       const answer = await dialog.showMessageBox(window, { type: 'warning', message: 'The phone location has not been restored.', detail: `${error.message}\n\nReconnect your phone to restore it. Quitting now will keep this session marked for recovery.`, buttons: ['Keep Ghost open', 'Quit anyway'], defaultId: 0, cancelId: 0 });
