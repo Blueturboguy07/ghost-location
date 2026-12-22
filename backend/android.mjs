@@ -35,10 +35,11 @@ export function parseDevices(output, connection = 'usb') {
 }
 
 export class AndroidAdapter {
-  constructor({rootPath = process.cwd(), resourcesPath, runner = run, onSessionEnd = () => {}, onLocationRefresh = () => {}} = {}) {
+  constructor({rootPath = process.cwd(), resourcesPath, runner = run, platform = process.platform, onSessionEnd = () => {}, onLocationRefresh = () => {}} = {}) {
     this.rootPath = rootPath;
     this.resourcesPath = resourcesPath;
     this.runner = runner;
+    this.platform = platform;
     this.onSessionEnd = onSessionEnd;
     this.onLocationRefresh = onLocationRefresh;
     this.connection = 'usb';
@@ -109,12 +110,15 @@ export class AndroidAdapter {
         if (entry.hardwareId) devices.push(entry);
         continue;
       }
+      let devpath = '';
       if (!entry.usb) {
         try {
-          const devpath = await this.command(['-s', entry.serial, 'get-devpath'], {timeoutMs: 5_000});
-          entry.usb = /^usb:/m.test(devpath.stdout.trim());
+          devpath = (await this.command(['-s', entry.serial, 'get-devpath'], {timeoutMs: 5_000})).stdout.trim();
+          entry.usb = /^usb:/m.test(devpath);
         } catch { /* Unauthorized devices may not return a device path. */ }
       }
+      // Windows ADB omits usb: qualifiers and returns unknown from get-devpath for physical USB phones.
+      if (!entry.usb && this.platform === 'win32' && (!devpath || devpath === 'unknown')) entry.usb = true;
       if (entry.usb) this.knownUsb.add(entry.serial);
       if (entry.usb || (entry.adbState !== 'device' && this.knownUsb.has(entry.serial))) devices.push(entry);
     }
