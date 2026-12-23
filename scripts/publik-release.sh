@@ -48,7 +48,7 @@ BRANCH=main
 BUNDLE_ID=org.ghostlocation.desktop
 TEAM=R5R3ZS54LV
 IDENTITY="Developer ID Application: Mann Bellani ($TEAM)"
-NOTARY_PROFILE=publik
+NOTARY_PROFILE="${NOTARY_PROFILE:-publik}" # NOTARY_PROFILE=publik-asc: the App Store Connect API key profile
 KEY_SERVICE=publik-update-key
 KEY_ID=F5E0515C77912BD0
 DR_EXPECTED="identifier \"$BUNDLE_ID\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = $TEAM"

@@ -49,6 +49,11 @@ if (!status?.ok || !status.result?.available) throw new Error(`Bundled sidecar r
 const lock = spawnSync(python, ['-m', 'pip', 'freeze'], { encoding: 'utf8' });
 writeFileSync(path.join(dist, 'build-dependencies.txt'), lock.stdout);
 const bridgeSha256 = createHash('sha256').update(readFileSync(path.join(root, 'sidecar', 'ios_bridge.py'))).digest('hex');
-writeFileSync(path.join(dist, 'build-info.json'), JSON.stringify({ target, pymobiledevice3: '11.12.4',
+// The pin in sidecar/requirements.txt is the one source of the version (check-resources.mjs reads it too).
+const pinned = readFileSync(path.join(root, 'sidecar', 'requirements.txt'), 'utf8').match(/^pymobiledevice3==([^\s]+)$/m)?.[1];
+if (!pinned || !lock.stdout.split(/\r?\n/).includes(`pymobiledevice3==${pinned}`)) {
+  throw new Error(`The sidecar venv does not hold the pinned pymobiledevice3 ${pinned}.`);
+}
+writeFileSync(path.join(dist, 'build-info.json'), JSON.stringify({ target, pymobiledevice3: pinned,
   builtAt: new Date().toISOString(), protocolVersion: 1, bridgeSha256 }, null, 2));
 console.log(`Built and verified iPhone sidecar: ${executable}`);

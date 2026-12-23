@@ -11,11 +11,12 @@ import importlib.metadata
 import json
 import logging
 import math
+import plistlib
 import re
 import sys
 
 PROTOCOL_VERSION = 1
-PINNED_VERSION = "11.12.4"
+PINNED_VERSION = "11.82.0"
 REFRESH_INTERVAL = 1.0
 LOCATION_ACK_TIMEOUT = 5.0
 PROTOCOL_OUT = sys.stdout
@@ -25,13 +26,16 @@ logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
 
 from packaging.version import Version
 from pymobiledevice3 import usbmux
-from pymobiledevice3.exceptions import AlreadyMountedError
+from pymobiledevice3.exceptions import AlreadyMountedError, NoSuchBuildIdentityError
 from pymobiledevice3.lockdown import create_using_usbmux, get_mobdev2_lockdowns
 from pymobiledevice3.remote import userspace_tunnel
 from pymobiledevice3.remote.tunnel_service import CoreDeviceTunnelProxy
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
-from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMounter, fetch_personalized_ddi
+from pymobiledevice3.services.cryptexd import fetch_cryptex_ddi
+from pymobiledevice3.services.mobile_image_mounter import (PersonalizedDdi, PersonalizedImageMounter,
+                                                           auto_mount_personalized, fetch_personalized_ddi,
+                                                           select_build_identity)
 
 
 def emit(value):
@@ -83,7 +87,7 @@ async def strict_usb_provider(serial, autopair, remotepairing_fallback=False):
     try:
         if not lockdown.paired:
             raise RuntimeError("Unlock the iPhone and trust this computer first.")
-        return await CoreDeviceTunnelProxy.create(lockdown), lockdown
+        return userspace_tunnel.TunnelProvider(await CoreDeviceTunnelProxy.create(lockdown), lockdown)
     except BaseException:
         await lockdown.close()
         raise
@@ -164,12 +168,33 @@ class Bridge:
             if not await lockdown.get_developer_mode_status():
                 raise RuntimeError("Enable Developer Mode in Settings → Privacy & Security, restart, and confirm it.")
             async with PersonalizedImageMounter(lockdown) as mounter:
-                if not await mounter.is_image_mounted("Personalized"):
-                    # Keep potentially slow first-run download off the session event loop.
-                    image, manifest, trustcache = await asyncio.to_thread(fetch_personalized_ddi)
-                    with suppress(AlreadyMountedError):
-                        await mounter.mount(image, manifest, trustcache)
+                if await mounter.is_image_mounted("Personalized"):
+                    return {"ready": True, "message": "iPhone developer services are ready."}
+                # Keep potentially slow first-run download off the session event loop.
+                image, manifest, trustcache = await asyncio.to_thread(fetch_personalized_ddi)
+                try:
+                    select_build_identity(plistlib.loads(manifest.read_bytes()),
+                                          await mounter.query_personalization_identifiers())
+                except NoSuchBuildIdentityError:
+                    # The DMG lists only the iPhones known when it was built. A newer iPhone
+                    # takes the device-agnostic Cryptex1 image, which needs the RSD tunnel:
+                    # connect() installs it right after the tunnel opens.
+                    return {"ready": True, "developerImage": "cryptex",
+                            "message": "iPhone developer services are ready."}
+            async with PersonalizedImageMounter(lockdown) as mounter:
+                with suppress(AlreadyMountedError):
+                    await mounter.mount(image, manifest, trustcache)
         return {"ready": True, "message": "iPhone developer services are ready."}
+
+    async def install_cryptex(self, rsd):
+        """Install the Cryptex1 developer image over the tunnel (iPhones the DMG does not list)."""
+        async with PersonalizedImageMounter(rsd) as mounter:
+            if await mounter.is_image_mounted("Personalized"):
+                return
+        # Keep the first-run download off the session event loop; the install reads this cache.
+        await asyncio.to_thread(fetch_cryptex_ddi)
+        with suppress(AlreadyMountedError):
+            await auto_mount_personalized(rsd, image=PersonalizedDdi.CRYPTEX)
 
     async def connect(self, udid):
         if self.transport_error:
@@ -190,13 +215,15 @@ class Bridge:
                 await self.fail_session(session, "iPhone developer connection ended. Location state is unknown.")
             else:
                 raise RuntimeError("Restore the active iPhone location before switching devices.")
-        await self.prepare(udid)
+        prepared = await self.prepare(udid)
         stack = AsyncExitStack()
         try:
             tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing_fallback=False)
             rsd = await stack.enter_async_context(tunnel)
             if rsd.udid != udid:
                 raise RuntimeError("Connected iPhone does not match the selected device.")
+            if prepared.get("developerImage") == "cryptex":
+                await self.install_cryptex(rsd)
             dvt = await stack.enter_async_context(DvtProvider(rsd))
             location = await stack.enter_async_context(LocationSimulation(dvt))
         except BaseException:
@@ -213,7 +240,7 @@ class Bridge:
         return session
 
     def session_usable(self, session):
-        # _closed is pinned 11.12.4's immediate close flag; wait_disconnected()
+        # _closed is the pinned DTXConnection's immediate close flag; wait_disconnected()
         # only completes after socket/channel cleanup, which can take seconds.
         return (self.session is session and session.get("valid", True) and
                 not getattr(getattr(session.get("dvt"), "dtx", None), "_closed", False) and

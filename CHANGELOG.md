@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13
+
+- Newer iPhones work: an iPhone that Apple's developer disk image does not list yet (seen on iOS 27.2.1 as "KeyError: 'ApBoardID'") now gets the Cryptex1 developer image, so Ghost can set its location.
+
 ## 0.1.12
 
 After you sign in with publik, Ghost opens at once. Ghost uses no AI, so it never asks you to get a plan.
