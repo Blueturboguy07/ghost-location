@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ghost — This Mac</title>
+  </head>
+  <body>
+    <main id="tray">
+      <form id="search" role="search"><input id="query" type="search" placeholder="Search a place" aria-label="Search a place" autocomplete="off" spellcheck="false" /></form>
+      <ul id="results" aria-label="Search results" hidden></ul>
+      <div id="map" aria-label="Map. Click to choose a location."></div>
+      <footer>
+        <p id="status" role="status"></p>
+        <p id="scope">Only websites in Ghost’s browser window see it.</p>
+        <div class="actions"><button id="set" class="primary" disabled>Set location</button><button id="stop" hidden>Stop</button><button id="main" class="link">Open Ghost</button></div>
+      </footer>
+    </main>
+    <script type="module" src="/src/tray.js"></script>
+  </body>
+</html>

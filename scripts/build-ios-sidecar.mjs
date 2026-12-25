@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,8 +16,22 @@ function run(command, args, extra = {}) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${path.basename(command)} failed with exit ${result.status}`);
 }
+// The Wi-Fi tunnel needs Python 3.13+: older versions fall back to sslpsk, which
+// cannot select TLS-PSK ciphers with current OpenSSL, so Wi-Fi fails at handshake.
+// macOS's /usr/bin/python3 is 3.9, so never trust a bare python3 bootstrap.
+function pythonVersion(command) {
+  const result = spawnSync(command, ['-c', 'import sys; print(sys.version_info[0] * 100 + sys.version_info[1])'], { encoding: 'utf8' });
+  return result.status === 0 ? Number(result.stdout.trim()) : 0;
+}
+if (existsSync(python) && pythonVersion(python) < 313) {
+  console.log('Recreating sidecar/.venv: it was built with Python older than 3.13.');
+  rmSync(venv, { recursive: true, force: true });
+}
 if (!existsSync(python)) {
-  const bootstrap = process.env.GHOST_BUILD_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const candidates = process.env.GHOST_BUILD_PYTHON ? [process.env.GHOST_BUILD_PYTHON]
+    : process.platform === 'win32' ? ['python'] : ['python3.13', 'python3.14', 'python3'];
+  const bootstrap = candidates.find((candidate) => pythonVersion(candidate) >= 313);
+  if (!bootstrap) throw new Error('Python 3.13+ is required to build the iPhone sidecar (e.g. uv python install 3.13); set GHOST_BUILD_PYTHON.');
   run(bootstrap, ['-m', 'venv', venv]);
 }
 if (!process.argv.includes('--skip-install')) {

@@ -182,9 +182,9 @@ export class IosAdapter {
   }
   async prepareWifi(device) {
     await this.enableWifi(device);
-    const devices = await this.request('discover', {connection: 'wifi'}, 15000);
-    const wireless = devices.find(item => item.id === device.id && item.connection === 'wifi' && item.state === 'ready');
-    if (!wireless) throw new Error('Your iPhone is not reachable on Wi-Fi yet. Keep it unlocked on the same network, then try again.');
+    // Checks identity and the tunnel, and says exactly why Wi-Fi is not usable.
+    const wireless = await this.request('verify-wifi', {udid: device.serial, connection: 'wifi'}, 45000);
+    if (wireless?.id !== device.id || wireless.connection !== 'wifi' || wireless.state !== 'ready') throw new Error('Your iPhone is not reachable on Wi-Fi yet. Keep it unlocked on the same network, then try again.');
     return wireless;
   }
   async enableWifi(device) {
@@ -235,6 +235,27 @@ export class IosAdapter {
     this.activeTarget = null;
     return result;
   }
+  // CoreDevice simulation runs on the phone: the pin or route survives unplugging.
+  async standalone(device, method, params, timeout) {
+    const request = this.deviceParams(device);
+    this.target = null;
+    this.activeTarget = null;
+    if (this.activeDeviceId === device.id) this.activeDeviceId = null;
+    this.invalidateDeviceCache();
+    const result = await this.request(method, { ...request, ...params }, timeout);
+    if (method === 'unpin' ? result?.cleared !== true : result?.applied !== true) throw new Error('The iPhone did not acknowledge the command.');
+    return result;
+  }
+  async pin(device, { latitude, longitude }) {
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new Error('Latitude or longitude is invalid.');
+    return this.standalone(device, 'pin', { latitude, longitude }, 60000);
+  }
+  async play(device, { waypoints, speedMps }) {
+    if (!Array.isArray(waypoints) || waypoints.length < 2 || waypoints.length > 3000) throw new Error('A phone route needs between 2 and 3000 points.');
+    if (!Number.isFinite(speedMps) || speedMps < 0.1 || speedMps > 100) throw new Error('Route speed is out of range.');
+    return this.standalone(device, 'play', { waypoints, speed: speedMps }, 90000);
+  }
+  async unpin(device) { return this.standalone(device, 'unpin', {}, 60000); }
   async update(device, point) {
     if (this.activeDeviceId !== device.id || this.activeTarget?.sessionId !== point.sessionId) throw new Error('The iPhone route session is no longer active. Reconnect this phone.');
     return this.set(device, { ...point, reconnecting: true });

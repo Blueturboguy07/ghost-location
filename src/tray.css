@@ -1,0 +1,26 @@
+html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
+#tray { display: flex; flex-direction: column; height: 100vh; position: relative; color: var(--text); font-size: 13px; }
+#tray #search { padding: 10px; margin: 0; }
+#tray #query { width: 100%; box-sizing: border-box; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--field); color: var(--text); font: inherit; }
+#tray #map { position: relative; inset: auto; flex: 1; width: 100%; height: auto; min-height: 0; background: var(--map-bg); cursor: crosshair; }
+#tray #results { position: absolute; z-index: 1000; top: 46px; left: 10px; right: 10px; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line); border-radius: 8px; background: var(--popover); box-shadow: var(--shadow); }
+#tray #results button { display: block; width: 100%; padding: 7px 8px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; text-align: left; }
+#tray #results button:is(:hover, :focus-visible) { background: var(--fill); }
+#tray #results :is(strong, span) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tray #results strong { font-weight: 500; }
+#tray #results span, #tray #results .empty, #tray #scope { color: var(--secondary); font-size: 11px; }
+#tray #results .empty { padding: 7px 8px; }
+#tray footer { padding: 10px 12px 12px; }
+#tray footer p { margin: 0; }
+#tray #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+#tray #status.active::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--green); }
+#tray #status.error { color: var(--red); white-space: normal; }
+#tray #scope { margin-top: 2px; }
+#tray .actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+#tray .actions button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--fill); color: var(--text); font: inherit; }
+#tray .actions .primary { background: var(--blue); color: #fff; }
+#tray .actions button:disabled { opacity: .45; }
+#tray .actions .link { margin-left: auto; padding: 0; background: none; color: var(--secondary); }
+#tray [hidden] { display: none; }
+#tray .leaflet-bottom { bottom: 0; }
+#tray .leaflet-control-attribution { margin: 0 6px 6px 0 !important; }

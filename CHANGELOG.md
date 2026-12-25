@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Fix: Wi-Fi pairing could stop working after the computer's hostname changed. The identity the phone paired with is now stored in its pairing record.
+- Switch to Wi-Fi checks both the phone's identity and its tunnel before leaving USB, and explains the problem: the phone is not on this Wi-Fi, its pairing was refused, or it was not found.
+- Wi-Fi reconnects try the phone's last working address before searching again. The Mac app declares the RemotePairing Bonjour service.
+- New app icon: a white ghost with a glass ghost behind it, made with Icon Composer (`build/Ghost.icon`, compiled by `scripts/build-mac-icon.sh`).
+- Mac menu bar icon: click the ghost for a small map, search or click a place, and set or stop the location of Ghost's browser window. A green dot shows while it is active. Closing the main window on a Mac now keeps Ghost in the menu bar; Quit Ghost still restores the phone.
+- This Mac: open a separate Chrome, Edge or Brave window where websites see the selected pin. macOS does not let third-party apps change the system location, so other Mac apps are unaffected.
+- iPhone unplugged mode. **Keep after unplugging** hands a fixed pin to the phone's own CoreDevice location simulation, so it stays after you unplug or quit Ghost, until you restore it. **Play on the iPhone so you can unplug** sends a planned route that the phone plays by itself at a steady speed.
+- Phone-played routes are simplified to at most 3000 points while keeping corners.
+- Dark mode, including a darkened map. It follows the system by default, and Settings → Appearance can force Light or Dark.
+- The settings footer shows the current version.
+- Choose Drive, Walk or Bus for routes. Walking routes use OpenStreetMap footpaths through the FOSSGIS OSRM foot router.
+- Set any speed in mph (drive 1–150, bus 1–80, walk 0.5–15); a running route accepts speed changes live and eases to them.
+- Natural stops: accelerate and brake gently, slow for corners based on road geometry, and stop at some lights, stop signs or crosswalks at real intersections from the routing service. Freeways are left free-flowing. Signal timing is simulated and seeded per route, so estimates match playback.
+- Bus mode waits for the bus at the start and stops at spaced bus stops near corners. This simulates a bus on the road route; it does not use transit schedules.
+- Optional waits at the start and at via stops, with meandering within an n-foot radius while waiting, and optional meandering at the destination.
+- Fixed locations can meander around the pin within a chosen radius, with irregular pauses.
+- Fix: Set location and Update location were disabled whenever the phone was connected over Wi-Fi.
+- Route time estimates include stops and waits.
+
 ## 0.1.14
 
 - "Set location" now works over Wi-Fi.

@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { place, text, geocoderUrl } from './validation.mjs';
-import { Router, measurePath, pointAlong, ROUTE_SPEED_MPS } from './routing.mjs';
+import { Router, measurePath } from './routing.mjs';
+import { Motion, WanderMotion, describeMotion, motionProfile, routingProfile, MPS_PER_MPH } from './motion.mjs';
 
 const REPLACEABLE_SESSION_STATUSES = new Set(['unknown', 'waiting', 'error']);
 const USABLE_REPLACEMENT_STATES = new Set(['ready', 'setup-required']);
@@ -21,13 +22,16 @@ export class Controller extends EventEmitter {
     this.deviceMisses = new Map();
     this.router = router; this.clock = clock;
     this.plannedRoute = null; this.routePath = null;
-    this.state.route = null; this.routeTimer = null; this.routeUpdate = null;
+    this.state.route = null; this.routeTimer = null; this.routeUpdate = null; this.motion = null; this.routeTicks = 0;
   }
   async init() {
     const saved = await this.store.load();
     Object.assign(this.state, saved, { warning: this.store.warning });
     for (const adapter of Object.values(this.adapters)) adapter.connection = this.state.preferences.connection === 'wifi' ? 'wifi' : 'usb';
-    if (this.state.session) {
+    if (this.state.session?.status === 'pinned') {
+      // The phone holds a pinned location or route by itself; nothing to recover.
+      this.state.session.autoReconnect = false;
+    } else if (this.state.session) {
       this.state.session.status = 'unknown';
       this.state.session.id ||= randomUUID();
       this.state.session.autoReconnect = false;
@@ -186,7 +190,7 @@ export class Controller extends EventEmitter {
       const resumeMotion = () => {
         if (wasRunning && this.state.route?.status === 'paused' && this.state.session?.status === 'active' && !this.closing && !this.suspended) {
           this.state.route.status = 'running';
-          this.state.route.message = 'Following the road at 45 mph. Sending a location every second.';
+          this.state.route.message = this.motionMessage();
           this.routeStepAt = this.clock(); this.scheduleRouteTick();
         }
       };
@@ -292,11 +296,14 @@ export class Controller extends EventEmitter {
       // Journal before device mutation, so a crash cannot discard an unresolved session.
       try { await this.persist(); }
       catch (error) { this.state.session = previous; throw error; }
-      this.state.route = route ? { id: route.id, deviceId: device.id, status: 'starting', speedMph: 45, distanceMeters: route.distanceMeters, traveledMeters: 0, remainingSeconds: route.durationSeconds, point, message: 'Sending the route start to your phone…' } : null;
+      this.state.route = route ? { ...route, deviceId: device.id, status: 'starting', point, message: route.kind === 'wander' ? 'Sending the pin to your phone…' : 'Sending the route start to your phone…' } : null;
+      if (!route) this.motion = null;
       this.notify();
       this.resumeSessionId = wasLive ? current.id : null;
       this.retryAt = 0; this.retryAttempts = 0;
       try {
+        // A location the phone holds by itself would outlive this live session.
+        if (previous?.detached) await this.adapters[device.platform].unpin(device);
         if (recovering) await this.adapters[device.platform].reset?.(device);
         const result = await this.adapters[device.platform].set(device, { ...point, sessionId: current.id, reconnecting: Boolean(recovering) });
         if (this.closing) throw new Error('Ghost is closing; this session must be checked when it reopens.');
@@ -311,6 +318,60 @@ export class Controller extends EventEmitter {
         this.scheduleRetry(current);
         await this.persist(); throw error;
       }
+    });
+  }
+  // Hand the location to the phone itself (iPhone CoreDevice simulation), so it
+  // survives unplugging. No refresh loop and no reconnects: the phone owns it now.
+  async detachLocation(device, fields, send) {
+    if (device.platform !== 'ios' || typeof this.adapters.ios?.pin !== 'function') throw new Error('Only an iPhone can keep a location after unplugging. Android already keeps its pin.');
+    const previous = this.state.session;
+    if (previous && previous.deviceId !== device.id) throw new Error('Restore the previous phone session before setting another location.');
+    this.pauseRouteMotion();
+    const current = { id: randomUUID(), deviceId: device.id, platform: device.platform, deviceName: device.name, serial: device.serial, connection: device.connection, ...fields, status: 'applying', autoReconnect: false, refreshCount: 0, lastRefreshAt: null, message: 'Handing the location to your iPhone…', startedAt: new Date(this.now()).toISOString() };
+    this.state.session = current;
+    try { await this.persist(); }
+    catch (error) { this.state.session = previous; throw error; }
+    this.state.route = null; this.motion = null;
+    this.resumeSessionId = null; this.retryAt = 0; this.retryAttempts = 0;
+    this.notify();
+    try {
+      await send();
+      if (this.closing) throw new Error('Ghost is closing; this session must be checked when it reopens.');
+      current.status = 'pinned';
+      current.lastRefreshAt = new Date(this.now()).toISOString();
+      current.message = current.detached === 'route'
+        ? `Your iPhone is playing the route by itself at ${current.speedMph} mph and stops at the destination. You can unplug it. To restore, connect it again.`
+        : 'Your iPhone holds this location by itself. You can unplug it. To restore, connect it again.';
+      this.deviceMisses.delete(device.id);
+      await this.persist(); return this.snapshot();
+    } catch (error) {
+      current.status = 'unknown';
+      current.message = `Could not confirm the location: ${error.message} You can retry on this phone or use Restore.`;
+      await this.persist(); throw error;
+    }
+  }
+  async pinLocation(input) {
+    const point = place(input);
+    return this.exclusive(async () => {
+      const device = this.device(input.deviceId);
+      await this.detachLocation(device, { ...point, detached: 'pin' }, () => this.adapters.ios.pin(device, point));
+      this.state.recentPlaces = [{ id: randomUUID(), ...point, usedAt: new Date().toISOString() }, ...this.state.recentPlaces.filter(p => p.latitude !== point.latitude || p.longitude !== point.longitude)].slice(0, 12);
+      await this.persist();
+    });
+  }
+  async playRouteOnPhone({ deviceId, routeId, profile: input } = {}) {
+    const route = this.plannedRoute;
+    if (!route || route.id !== routeId) throw new Error('Plan the route before starting.');
+    if (this.routeInProgress()) throw new Error('Restore real location before starting another route.');
+    const profile = motionProfile(input);
+    if (routingProfile(profile.mode) !== routingProfile(route.mode || 'drive')) throw new Error(`Plan the route again for ${profile.mode === 'walk' ? 'walking' : 'roads'}.`);
+    const speedMps = profile.speedMph * MPS_PER_MPH;
+    const end = route.waypoints.at(-1);
+    return this.exclusive(async () => {
+      const device = this.device(deviceId);
+      const fields = { latitude: end.latitude, longitude: end.longitude, label: `Route to ${end.label}`, detached: 'route', mode: profile.mode, speedMph: profile.speedMph,
+        arrivesAt: new Date(this.now() + route.distanceMeters / speedMps * 1000).toISOString() };
+      await this.detachLocation(device, fields, () => this.adapters.ios.play(device, { waypoints: phoneWaypoints(this.routePath), speedMps }));
     });
   }
   async stopLocation() {
@@ -329,15 +390,20 @@ export class Controller extends EventEmitter {
       let device;
       try { device = this.device(session.deviceId); }
       catch (error) {
+        // The phone still holds its own pin; only a connection is missing.
+        if (session.status === 'pinned') throw new Error('Connect this iPhone again to restore its real location.');
         session.status = 'unknown'; session.message = 'Automatic reconnect is paused. Connect this phone to stop its location simulation.';
         await this.persist(); throw error;
       }
       session.status = 'stopping'; session.message = 'Asking the phone to resume real location…';
       await this.persist(); this.notify();
       try {
-        if (recovering) await this.adapters[device.platform].reset?.(device);
-        await this.adapters[device.platform].clear(device);
-        this.state.session = null; await this.persist(); this.state.route = null; return this.snapshot();
+        if (session.detached) await this.adapters[device.platform].unpin(device);
+        else {
+          if (recovering) await this.adapters[device.platform].reset?.(device);
+          await this.adapters[device.platform].clear(device);
+        }
+        this.state.session = null; await this.persist(); this.state.route = null; this.motion = null; return this.snapshot();
       } catch (error) {
         this.state.session = session;
         session.status = 'unknown'; session.message = `Restoration could not be confirmed: ${error.message}`;
@@ -347,7 +413,7 @@ export class Controller extends EventEmitter {
   }
   async sessionEnded({ deviceId, sessionId, error, retry = true }) {
     const current = this.state.session;
-    if (current?.deviceId !== deviceId || (sessionId && sessionId !== current.id) || current.status === 'stopping') return;
+    if (current?.deviceId !== deviceId || (sessionId && sessionId !== current.id) || ['stopping', 'pinned'].includes(current.status)) return;
     this.pauseRouteMotion('Connection interrupted. Resume the route after this phone reconnects.');
     if (!retry) this.resumeSessionId = null;
     current.autoReconnect = this.canResume(current);
@@ -431,37 +497,70 @@ export class Controller extends EventEmitter {
   }
   async resume() { this.suspended = false; return this.scanDevices(); }
   getRoute() { return this.plannedRoute ? structuredClone(this.plannedRoute) : null; }
-  // A finished route holds the phone at its last point; it must not block the next location or route.
-  routeInProgress() { return Boolean(this.state.route && this.state.session && this.state.route.status !== 'completed'); }
+  // A finished route holds the phone at its last point, and a meander around a fixed pin can be
+  // replaced freely. Only a real route in progress must be restored first.
+  routeInProgress() { return Boolean(this.state.route && this.state.session && this.state.route.kind !== 'wander' && this.state.route.status !== 'completed'); }
   clearRoute() {
     if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
-    this.plannedRoute = null; this.routePath = null; this.state.route = null;
+    this.plannedRoute = null; this.routePath = null;
+    if (this.state.route?.kind !== 'wander') this.state.route = null;
     this.notify();
     return this.snapshot();
   }
-  async planRoute(waypoints) {
+  async planRoute(input) {
+    const stops = Array.isArray(input) ? input : input?.stops, mode = Array.isArray(input) ? undefined : input?.mode;
     if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
-    const route = await this.router.plan(waypoints);
+    const route = await this.router.plan(stops, { mode });
     if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
     this.plannedRoute = route;
     this.routePath = measurePath(route.coordinates);
     return this.getRoute();
   }
-  async startRoute({ deviceId, routeId } = {}) {
+  motionMessage() {
+    const route = this.state.route;
+    return this.motion && route ? describeMotion(this.motion.status(), this.motion.profile, { route: route.kind !== 'wander' }) : '';
+  }
+  async beginMotion(input, routeState) {
+    await this.applyLocation(input, routeState);
+    if (this.closing || this.suspended || this.state.session?.status !== 'active' || this.state.route?.status !== 'starting') return this.snapshot();
+    this.state.route.status = 'running';
+    this.state.route.message = this.motionMessage();
+    this.routeStepAt = this.clock(); this.routeTicks = 0;
+    this.scheduleRouteTick(); this.notify(); return this.snapshot();
+  }
+  async startRoute({ deviceId, routeId, profile: input } = {}) {
     const route = this.plannedRoute;
     if (!route || route.id !== routeId) throw new Error('Plan the route before starting.');
     if (this.routeInProgress()) throw new Error('Restore real location before starting another route.');
-    await this.applyLocation({ deviceId, ...pointAlong(this.routePath, 0), label: `Route to ${route.waypoints.at(-1).label}` }, route);
-    if (this.closing || this.suspended || this.state.session?.status !== 'active' || this.state.route?.status !== 'starting') return this.snapshot();
-    this.state.route.status = 'running';
-    this.state.route.message = 'Following the road at 45 mph. Sending a location every second.';
-    this.routeStepAt = this.clock();
-    this.scheduleRouteTick(); this.notify(); return this.snapshot();
+    const profile = motionProfile(input);
+    if (routingProfile(profile.mode) !== routingProfile(route.mode || 'drive')) throw new Error(`Plan the route again for ${profile.mode === 'walk' ? 'walking' : 'roads'}.`);
+    const motion = new Motion({ path: this.routePath, profile, features: route.features, seed: route.id });
+    this.motion = motion;
+    const routeState = { id: route.id, kind: 'route', mode: profile.mode, profile, speedMph: 0, targetMph: profile.speedMph, distanceMeters: route.distanceMeters, traveledMeters: 0, remainingSeconds: motion.remainingSeconds(), phase: motion.phase };
+    return this.beginMotion({ deviceId, ...motion.status().point, label: `Route to ${route.waypoints.at(-1).label}` }, routeState);
+  }
+  async startWander(input = {}) {
+    const point = place(input), radiusFeet = input.radiusFeet;
+    if (typeof radiusFeet !== 'number' || !Number.isFinite(radiusFeet) || radiusFeet < 1 || radiusFeet > 2000) throw new Error('Meander radius must be between 1 and 2000 feet.');
+    if (this.routeInProgress()) throw new Error('Restore real location before meandering somewhere else.');
+    this.motion = new WanderMotion({ center: point, radiusFeet });
+    const routeState = { id: randomUUID(), kind: 'wander', mode: 'wander', profile: this.motion.profile, speedMph: 0, radiusFeet, center: point, distanceMeters: 0, traveledMeters: 0, remainingSeconds: 0, phase: 'wandering' };
+    return this.beginMotion({ deviceId: input.deviceId, ...point }, routeState);
+  }
+  async updateRouteSpeed(speedMph) {
+    const route = this.state.route;
+    if (!this.motion || route?.kind !== 'route' || !['running', 'paused', 'starting'].includes(route.status)) throw new Error('Start a route before changing its speed.');
+    this.motion.setSpeed(speedMph);
+    route.targetMph = route.profile.speedMph = this.motion.profile.speedMph;
+    route.remainingSeconds = this.motion.remainingSeconds();
+    if (route.status === 'running') route.message = this.motionMessage();
+    this.notify(); return this.snapshot();
   }
   pauseRouteMotion(message = 'Paused. Your phone holds the last route location.') {
     clearTimeout(this.routeTimer); this.routeTimer = null;
     if (this.state.route && ['running', 'starting'].includes(this.state.route.status)) {
-      this.state.route.status = 'paused'; this.state.route.message = message;
+      this.motion?.halt();
+      Object.assign(this.state.route, { status: 'paused', message, speedMph: 0 });
     }
   }
   async pauseRoute() {
@@ -487,7 +586,7 @@ export class Controller extends EventEmitter {
           await this.sessionEnded({ deviceId: current.deviceId, sessionId: current.id, error: error.message }); throw error;
         }
       }
-      route.status = 'running'; route.message = 'Following the road at 45 mph. Sending a location every second.';
+      route.status = 'running'; route.message = this.motionMessage();
       this.routeStepAt = this.clock(); this.scheduleRouteTick();
     });
   }
@@ -500,8 +599,8 @@ export class Controller extends EventEmitter {
     this.routeTimer.unref?.();
   }
   async tickRoute() {
-    const route = this.state.route, current = this.state.session;
-    if (this.routeUpdate || route?.status !== 'running') return;
+    const route = this.state.route, current = this.state.session, motion = this.motion;
+    if (this.routeUpdate || route?.status !== 'running' || !motion) return;
     if (this.state.busy) { this.scheduleRouteTick(100); return; }
     if (this.suspended || this.closing || current?.status !== 'active' || current.deviceId !== route.deviceId) {
       this.pauseRouteMotion('Connection interrupted. Reconnect this phone before resuming.'); this.notify(); return;
@@ -513,20 +612,21 @@ export class Controller extends EventEmitter {
     const operation = async () => {
       try {
         const device = this.device(current.deviceId);
-        const distance = Math.min(route.distanceMeters, route.traveledMeters + ROUTE_SPEED_MPS * elapsed / 1000);
-        const point = pointAlong(this.routePath, distance);
+        const status = motion.step(elapsed / 1000), point = status.point;
         // Record the attempted point before sending. Recovery holds this point;
         // it never advances the route while transport state is uncertain.
         Object.assign(current, point);
-        Object.assign(route, { point, traveledMeters: distance, remainingSeconds: (route.distanceMeters - distance) / ROUTE_SPEED_MPS });
+        // Re-simulating the rest of a long route every second is wasteful; refresh every five.
+        const remainingSeconds = this.routeTicks++ % 5 === 0 ? motion.remainingSeconds() : Math.max(0, route.remainingSeconds - elapsed / 1000);
+        Object.assign(route, { point, traveledMeters: status.distance, speedMph: status.speedMps / MPS_PER_MPH, phase: status.phase, remainingSeconds: motion.done ? 0 : remainingSeconds, message: this.motionMessage() });
         const adapter = this.adapters[device.platform];
         const result = await (adapter.update ? adapter.update(device, { ...point, sessionId: current.id }) : adapter.set(device, { ...point, sessionId: current.id }));
         if (this.state.session !== current || current.status !== 'active' || this.closing) return;
         current.lastRefreshAt = result?.refreshedAt || new Date(this.now()).toISOString();
         current.refreshCount = (current.refreshCount || 0) + 1;
         current.refreshIntervalMs = 1000; current.refreshSource = 'command-ack';
-        if (distance >= route.distanceMeters) {
-          route.status = 'completed'; route.message = 'Arrived. Your phone holds the destination until you restore real location.';
+        if (status.phase === 'arrived') {
+          route.status = 'completed';
           await this.persist();
         } else if (this.clock() - started >= 1000) {
           this.pauseRouteMotion('Location updates are taking longer than a second. Check the connection, then resume.');
@@ -581,4 +681,34 @@ export class Controller extends EventEmitter {
     if (this.scanning) await this.scanning.catch(() => {});
     await Promise.allSettled(Object.values(this.adapters).map(adapter => adapter.dispose(options)));
   }
+}
+
+// Route vertices for the phone's own playback, as [latitude, longitude] pairs. The phone
+// accepts a few thousand points, so straight stretches are simplified (Douglas-Peucker)
+// with the smallest tolerance that fits, which keeps every real corner.
+export function phoneWaypoints(path, limit = 3000) {
+  const coords = path.coordinates, origin = coords[0];
+  const scale = 111320 * Math.cos(origin[1] * Math.PI / 180);
+  const xy = coords.map(([longitude, latitude]) => [(((longitude - origin[0] + 540) % 360) - 180) * scale, (latitude - origin[1]) * 111320]);
+  const offset = (p, a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length = dx * dx + dy * dy;
+    const t = length ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length)) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  };
+  const simplify = tolerance => {
+    const keep = new Uint8Array(coords.length); keep[0] = keep[coords.length - 1] = 1;
+    const stack = [[0, coords.length - 1]];
+    while (stack.length) {
+      const [first, last] = stack.pop();
+      let farthest = -1, distance = tolerance;
+      for (let i = first + 1; i < last; i++) { const d = offset(xy[i], xy[first], xy[last]); if (d > distance) { distance = d; farthest = i; } }
+      if (farthest > 0) { keep[farthest] = 1; stack.push([first, farthest], [farthest, last]); }
+    }
+    return coords.filter((_, i) => keep[i]);
+  };
+  let tolerance = 1, points = simplify(tolerance);
+  while (points.length > limit) points = simplify(tolerance *= 2);
+  // Six decimals is about 10 cm, and keeps a long route's request compact.
+  const round = value => Math.round(value * 1e6) / 1e6;
+  return points.map(([longitude, latitude]) => [round(latitude), round(longitude)]);
 }

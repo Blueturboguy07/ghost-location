@@ -7,7 +7,10 @@ import {
   Circle, Download, Pencil, Trash2, RotateCcw, LoaderCircle, Cable, Laptop, Monitor,
   ChevronLeft,
 } from 'lucide';
+import { version } from '../package.json';
 import { createPreviewBridge } from './preview.js';
+import { Motion, motionProfile, routingProfile, speedRange } from '../backend/motion.mjs';
+import { measurePath } from '../backend/geometry.mjs';
 
 const isPreview = !window.ghost;
 const detectedHost = /Windows/i.test(navigator.userAgent) ? 'windows' : 'mac';
@@ -82,6 +85,48 @@ let selectedPlace = null;
 let currentView = 'map';
 let locationMode = 'fixed';
 let routeStops = [], routePlan = null;
+let wanderCircle = null, speedTimer = null;
+
+// Movement settings are a per-computer convenience, so they live in local storage.
+const THEME_KEY = 'ghost.theme';
+const THEME_NAMES = { system: 'System', light: 'Light', dark: 'Dark' };
+let theme = (() => { try { const saved = localStorage.getItem(THEME_KEY); return saved in THEME_NAMES ? saved : 'system'; } catch { return 'system'; } })();
+function applyTheme() {
+  if (theme === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme;
+  document.querySelectorAll('[data-theme-choice]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.themeChoice === theme)));
+}
+applyTheme();
+const TRAVEL_KEY = 'ghost.travel';
+const travelDefaults = { mode: 'drive', speeds: { drive: 35, walk: 3, bus: 25 }, natural: true, startWaitMinutes: 0, stopWaitSeconds: 0, wanderFeet: 0, wanderAtEnd: false, busStopFeet: 1300, busDwellSeconds: 20, pinWander: false, pinWanderFeet: 25, detach: false };
+const travelProfile = (settings = travel) => ({ mode: settings.mode, speedMph: settings.speeds[settings.mode], natural: settings.natural, startWaitSeconds: settings.startWaitMinutes * 60, stopWaitSeconds: settings.stopWaitSeconds, wanderFeet: settings.wanderFeet, wanderAtEnd: settings.wanderAtEnd, busStopFeet: settings.busStopFeet, busDwellSeconds: settings.busDwellSeconds });
+let travel = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TRAVEL_KEY) || '{}');
+    const merged = { ...travelDefaults, ...saved, speeds: { ...travelDefaults.speeds, ...saved.speeds } };
+    for (const mode of ['drive', 'walk', 'bus']) motionProfile(travelProfile({ ...merged, mode }));
+    if (typeof merged.pinWander !== 'boolean' || typeof merged.detach !== 'boolean' || !(merged.pinWanderFeet >= 1 && merged.pinWanderFeet <= 2000)) throw new Error();
+    return merged;
+  } catch { return structuredClone(travelDefaults); }
+})();
+// The iPhone can hold a pin or play a route by itself (CoreDevice), so it survives unplugging.
+const detaching = () => travel.detach && state.devices.find(d => d.id === selectedDeviceId)?.platform === 'ios';
+const saveTravel = () => { try { localStorage.setItem(TRAVEL_KEY, JSON.stringify(travel)); } catch {} };
+const MODE_NAMES = { drive: 'Drive', walk: 'Walk', bus: 'Bus' };
+const STOP_NAMES = { light: ['light', 'lights'], 'stop-sign': ['stop sign', 'stop signs'], crosswalk: ['crosswalk wait', 'crosswalk waits'], 'bus-stop': ['bus stop', 'bus stops'], waypoint: ['via stop', 'via stops'] };
+let estimateCache = { key: null, value: null };
+function routeEstimate(plan, profile) {
+  const key = `${plan.id}|${JSON.stringify(profile)}`;
+  if (estimateCache.key !== key) {
+    try {
+      const motion = new Motion({ path: measurePath(plan.coordinates), profile: motionProfile(profile), features: plan.features || {}, seed: plan.id });
+      const counts = {};
+      for (const stop of motion.stops) counts[stop.kind] = (counts[stop.kind] || 0) + 1;
+      estimateCache = { key, value: { seconds: motion.remainingSeconds(), counts } };
+    } catch { estimateCache = { key, value: { seconds: plan.durationSeconds, counts: {} } }; }
+  }
+  return estimateCache.value;
+}
+const unitField = (id, label, unit, attrs, extra = '') => `<label class="unit-field" ${extra}><span>${label}</span><span class="unit-input"><input id="${id}" type="number" ${attrs} /><span>${unit}</span></span></label>`;
 let routeLine = null, routeDot = null;
 const routeMarkers = [];
 let setupHost = detectedHost;
@@ -137,16 +182,33 @@ $('#app').innerHTML = `
           <form id="coordinate-form" class="coordinate-form"><label><span>Latitude</span><input id="latitude" type="number" min="-90" max="90" step="any" placeholder="41.88270" required aria-label="Latitude" /></label><label><span>Longitude</span><input id="longitude" type="number" min="-180" max="180" step="any" placeholder="−87.62330" required aria-label="Longitude" /></label><button type="submit" class="coordinate-submit" aria-label="Select these coordinates" title="Select these coordinates">${icon('arrow-right')}</button></form>
           <p class="coordinate-hint">Search, enter coordinates, or click the map.</p>
           <div id="route-controls" hidden>
+            <div class="travel-modes" role="group" aria-label="Travel mode">${Object.entries(MODE_NAMES).map(([mode, name]) => `<button data-travel-mode="${mode}" aria-pressed="false">${name}</button>`).join('')}</div>
             <button id="add-route-stop" class="secondary-button">${icon('plus')} Add selected pin to route</button>
             <ol id="route-stops" class="route-stops"></ol>
             <div class="route-plan-actions"><button id="plan-route" class="secondary-button">Plan road route</button><button id="clear-route" class="text-button">Clear</button></div>
-            <p class="route-provider">Stops are sent to OSRM when you plan. Roads by OpenStreetMap. Internet required.</p>
+            <p id="route-provider" class="route-provider"></p>
             <div id="route-summary" class="route-summary" hidden></div>
-            <button id="route-play" class="primary-button" disabled>Start route · 45 mph</button>
+            <details id="travel-settings" class="travel-settings" open>
+              <summary>Movement</summary>
+              <div class="speed-control"><label for="travel-speed-range">Speed</label><input id="travel-speed-range" type="range" aria-label="Speed in miles per hour" /><span class="unit-input"><input id="travel-speed" type="number" step="any" aria-label="Speed in miles per hour" /><span>mph</span></span></div>
+              <p id="speed-live-note" class="travel-note" hidden>Speed changes apply to the moving phone right away.</p>
+              <label class="check-row"><input id="travel-natural" type="checkbox" /><span><strong>Natural stops</strong><small id="natural-note"></small></span></label>
+              <div class="field-grid">
+                ${unitField('travel-start-wait', '<span id="start-wait-label">Wait at start</span>', 'min', 'min="0" max="120" step="0.5"')}
+                ${unitField('travel-stop-wait', 'Wait at via stops', 'sec', 'min="0" max="7200" step="5"')}
+                ${unitField('travel-bus-spacing', 'Bus stop every', 'ft', 'min="300" max="15000" step="100"', 'data-bus-only')}
+                ${unitField('travel-bus-dwell', 'Doors open', 'sec', 'min="0" max="600" step="5"', 'data-bus-only')}
+                ${unitField('travel-wander', 'Meander while waiting', 'ft', 'min="0" max="2000" step="5"')}
+              </div>
+              <label class="check-row"><input id="travel-wander-end" type="checkbox" /><span><strong>Meander at the destination</strong><small>Keeps ambling inside the radius above instead of standing still. 0 ft stands still.</small></span></label>
+            </details>
+            <label id="route-detach-row" class="check-row detach-row"><input id="route-detach" type="checkbox" /><span><strong>Play on the iPhone so you can unplug</strong><small>The iPhone follows the route by itself at a steady speed and stays at the destination. No stops, waits or meandering, and the speed is fixed once it starts.</small></span></label>
+            <button id="route-play" class="primary-button" disabled>Start route</button>
             <p id="route-hint" class="action-hint">Add a start and destination, in order.</p>
           </div>
-          <div id="fixed-actions"><button id="apply-button" class="primary-button" disabled><span>Set location</span>${icon('arrow-up-right')}</button><p id="apply-hint" class="action-hint">Connect a phone to get started.</p></div><button id="restore-button" class="restore-button" disabled>${icon('rotate-ccw')} Restore real location</button>
+          <div id="fixed-actions"><label id="pin-detach-row" class="check-row detach-row"><input id="pin-detach" type="checkbox" /><span><strong>Keep after unplugging</strong><small>The iPhone holds this pin by itself until you restore it. To restore, connect it again.</small></span></label><div class="pin-wander"><label class="check-row"><input id="pin-wander" type="checkbox" /><span><strong>Meander around the pin</strong><small>Ambles to random spots inside the radius and pauses now and then, like someone waiting around.</small></span></label>${unitField('pin-wander-radius', 'Radius', 'ft', 'min="1" max="2000" step="5"', 'id="pin-wander-radius-field"')}</div><button id="apply-button" class="primary-button" disabled><span>Set location</span>${icon('arrow-up-right')}</button><p id="apply-hint" class="action-hint">Connect a phone to get started.</p></div><button id="restore-button" class="restore-button" disabled>${icon('rotate-ccw')} Restore real location</button>
         </section>
+        <section id="mac-section" class="device-section mac-section" aria-labelledby="mac-label" hidden><div class="section-heading"><h2 id="mac-label">This Mac</h2></div><p id="mac-status" class="settings-note" role="status"></p><div class="button-row"><button id="mac-open" class="secondary-button">Open browser here</button><button id="mac-close" class="text-button" hidden>Close browser</button></div></section>
         <section class="saved-section" aria-labelledby="saved-label"><div class="section-heading"><h2 id="saved-label">Saved places <span id="saved-count" class="count">0</span></h2><button id="view-saved-button" class="text-button">View all ${icon('arrow-right')}</button></div><div id="saved-list"></div></section>
       </div>
     </aside>
@@ -196,9 +258,10 @@ $('#app').innerHTML = `
   <dialog id="settings-dialog" class="sheet-dialog" aria-labelledby="settings-title">
     <div class="sheet-heading"><div><span class="eyebrow">Ghost</span><h2 id="settings-title">Settings</h2></div><button class="icon-button" data-close="settings-dialog" aria-label="Close settings">${icon('x')}</button></div>
     <div class="settings-group"><h3>Device setup</h3><div class="configuration-row"><div><strong id="settings-configuration">No setup selected</strong><small>Ghost uses this to show the right connection steps.</small></div><button id="rerun-onboarding" class="secondary-button compact">Change</button></div></div>
+    <div class="settings-group"><h3>Appearance</h3><div class="travel-modes theme-modes" role="group" aria-label="Appearance">${Object.entries(THEME_NAMES).map(([theme, name]) => `<button data-theme-choice="${theme}" aria-pressed="false">${name}</button>`).join('')}</div><p class="settings-note">System follows your computer's light or dark setting.</p></div>
     <div class="settings-group"><h3>Location sessions</h3><label class="setting-row"><span><strong>Restore on quit</strong><small>Ghost tries to stop location simulation before it closes. Keep the phone connected.</small></span><input id="restore-preference" type="checkbox" class="switch" /></label></div>
     <div class="settings-group"><h3>Device tools</h3><div id="runtime-status"></div><button id="install-runtime" class="secondary-button">${icon('download')} Prepare device tools</button><p class="settings-note">First-time preparation may need an internet connection.</p></div>
-    <form id="provider-form" class="settings-group"><h3>Place search</h3><label class="field-label" for="provider-url">Photon-compatible endpoint</label><input id="provider-url" class="text-input" type="url" required placeholder="https://photon.komoot.io/api/" /><p class="settings-note">Search runs only when you submit. Map tiles come from OpenStreetMap.</p><div class="button-row"><button type="submit" class="secondary-button compact">Save endpoint</button><button id="reset-provider" type="button" class="text-button">Reset</button></div></form><div class="settings-footer">Ghost 0.1.7 · Free and open source</div>
+    <form id="provider-form" class="settings-group"><h3>Place search</h3><label class="field-label" for="provider-url">Photon-compatible endpoint</label><input id="provider-url" class="text-input" type="url" required placeholder="https://photon.komoot.io/api/" /><p class="settings-note">Search runs only when you submit. Map tiles come from OpenStreetMap.</p><div class="button-row"><button type="submit" class="secondary-button compact">Save endpoint</button><button id="reset-provider" type="button" class="text-button">Reset</button></div></form><div class="settings-footer">Ghost ${version} · Free and open source</div>
   </dialog>
 
   <dialog id="save-dialog" class="small-dialog" aria-labelledby="save-title"><div class="sheet-heading"><div><span class="eyebrow">Saved place</span><h2 id="save-title">Save this place</h2></div><button class="icon-button" data-close="save-dialog" aria-label="Close save place">${icon('x')}</button></div><form id="save-form"><label class="field-label" for="place-name">Name</label><input id="place-name" class="text-input" maxlength="120" required placeholder="Place name" /><input id="place-id" type="hidden" /><p id="save-coordinates" class="settings-note"></p><button class="primary-button" type="submit"><span>Save place</span>${icon('bookmark')}</button></form></dialog>
@@ -230,7 +293,7 @@ function notify(message, error = false) {
 function acceptState(next) {
   if (!next?.devices) return;
   state = { ...state, ...next };
-  if (state.route && state.session && state.route.status !== 'completed') locationMode = 'route';
+  if (state.route && state.route.kind !== 'wander' && state.session && state.route.status !== 'completed') locationMode = 'route';
   if (!state.devices.some((device) => device.id === selectedDeviceId)) selectedDeviceId = state.devices.find((device) => device.id === state.session?.deviceId)?.id || state.devices[0]?.id || state.session?.deviceId || null;
   setupHost = state.preferences.hostPlatform || setupHost || detectedHost;
   setupPlatform = state.preferences.phonePlatform || state.devices.find((device) => device.id === selectedDeviceId)?.platform || setupPlatform;
@@ -283,6 +346,7 @@ function selectPlace(place, fly = true) {
   renderDestination();
   renderActions();
   renderRoute();
+  renderMac();
   paintIcons();
 }
 
@@ -327,11 +391,20 @@ function renderActions() {
   const otherSession = state.session && state.session.deviceId !== selectedDeviceId;
   const retry = ['unknown', 'error', 'waiting'].includes(status) && !otherSession;
   const reconnectIOS = Boolean(state.session) && !otherSession && device?.platform === 'ios' && device.state === 'setup-required';
-  const canApply = Boolean(device) && ['usb', 'wifi'].includes(device.connection) && (device.state === 'ready' || reconnectIOS);
-  const label = pendingAction === 'restore' ? 'Stopping…' : status === 'reconnecting' ? 'Reconnecting…' : busy ? 'Working…' : reconnectIOS || (retry && status === 'waiting') ? 'Reconnect & set location' : retry ? 'Retry location' : status === 'active' ? 'Update location' : 'Set location';
+  const canApply = device?.state === 'ready' || reconnectIOS;
+  const meandering = state.route?.kind === 'wander' && Boolean(state.session);
+  const detach = detaching();
+  const label = pendingAction === 'restore' ? 'Stopping…' : status === 'reconnecting' ? 'Reconnecting…' : busy ? 'Working…' : reconnectIOS || (retry && status === 'waiting') ? 'Reconnect & set location' : retry ? 'Retry location' : detach ? (status === 'pinned' ? 'Update pin' : 'Pin to iPhone') : travel.pinWander ? (status === 'active' ? 'Update & meander' : 'Set & meander') : status === 'active' ? 'Update location' : 'Set location';
   $('#apply-button').disabled = busy || !selectedPlace || !canApply || Boolean(otherSession);
   setContent('#apply-button', `<span>${label}</span>${icon(busy ? 'loader-circle' : retry ? 'refresh-cw' : 'arrow-up-right', busy ? 'spin' : '')}`);
-  $('#apply-hint').textContent = pendingAction === 'restore' ? 'Stopping automatic retry and requesting real location.' : status === 'reconnecting' ? 'Reconnecting to the same phone. Keep your phone connected.' : busy ? 'Keep your phone connected.' : otherSession ? 'Restore the current session before switching phones.' : !device || device.state === 'offline' ? state.session ? 'Reconnect the same phone to continue.' : 'Connect a phone to get started.' : reconnectIOS ? 'Reconnect and apply this pin to the same iPhone.' : device.state !== 'ready' ? 'Finish device setup to set a location.' : !selectedPlace ? 'Choose a destination on the map.' : retry ? 'Retry this pin on the same phone, or restore real location.' : 'Your phone changes only when you press this button.';
+  $('#apply-hint').textContent = pendingAction === 'restore' ? 'Stopping automatic retry and requesting real location.' : status === 'reconnecting' ? 'Reconnecting to the same phone. Keep your phone connected.' : busy ? 'Keep your phone connected.' : otherSession ? 'Restore the current session before switching phones.' : !device || device.state === 'offline' ? state.session ? 'Reconnect the same phone to continue.' : 'Connect a phone to get started.' : reconnectIOS ? 'Reconnect and apply this pin to the same iPhone.' : device.state !== 'ready' ? 'Finish device setup to set a location.' : !selectedPlace ? 'Choose a destination on the map.' : retry ? 'Retry this pin on the same phone, or restore real location.' : meandering ? state.route.message : detach ? 'Ghost hands this pin to the iPhone. After that you can unplug it or quit Ghost.' : travel.pinWander ? `Moves around within ${travel.pinWanderFeet} ft of the pin until you restore or update.` : 'Your phone changes only when you press this button.';
+  $('#pin-detach-row').hidden = device?.platform !== 'ios';
+  $('#pin-detach').checked = travel.detach;
+  $('#pin-detach').disabled = busy;
+  $('.pin-wander').hidden = detach;
+  $('#pin-wander').checked = travel.pinWander;
+  $('#pin-wander-radius-field').hidden = !travel.pinWander;
+  if (document.activeElement !== $('#pin-wander-radius')) $('#pin-wander-radius').value = travel.pinWanderFeet;
   $('#restore-button').disabled = !state.session || pending || (busy && status !== 'reconnecting');
   setContent('#restore-button', `${icon(pendingAction === 'restore' ? 'loader-circle' : 'rotate-ccw', pendingAction === 'restore' ? 'spin' : '')} ${pendingAction === 'restore' ? 'Stopping simulation…' : 'Restore real location'}`);
 }
@@ -354,8 +427,41 @@ function drawRoute() {
     routeMarkers.push(L.marker(latlng, { interactive: false, icon: L.divIcon({ className: 'route-stop-marker', html: `<span>${index + 1}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(map));
   });
 }
+function setField(id, value) { if (document.activeElement !== $(id)) $(id).value = value; }
+function renderTravel(route, active, busy) {
+  const profile = route?.profile && route.kind === 'route' ? route.profile : travelProfile();
+  const mode = profile.mode, range = speedRange(mode), moving = active && ['running', 'paused', 'starting'].includes(route.status);
+  document.querySelectorAll('[data-travel-mode]').forEach(button => {
+    button.setAttribute('aria-pressed', String(button.dataset.travelMode === mode));
+    button.disabled = busy || active;
+  });
+  Object.assign($('#travel-speed-range'), { min: range.min, max: Math.min(range.max, mode === 'drive' ? 100 : range.max), step: mode === 'walk' ? 0.1 : 1 });
+  Object.assign($('#travel-speed'), { min: range.min, max: range.max });
+  const speed = (moving && route.targetMph) || travel.speeds[mode];
+  setField('#travel-speed-range', speed); setField('#travel-speed', speed);
+  $('#travel-speed').disabled = $('#travel-speed-range').disabled = busy || (active && !moving);
+  $('#speed-live-note').hidden = !moving;
+  $('#travel-natural').checked = profile.natural;
+  $('#natural-note').textContent = mode === 'walk' ? 'Waits at some crosswalks at real intersections on the way.' : 'Eases into turns and stops at some lights and stop signs at real intersections. Signal timing is simulated.';
+  $('#start-wait-label').textContent = mode === 'bus' ? 'Wait for the bus' : 'Wait at start';
+  setField('#travel-start-wait', profile.startWaitSeconds / 60);
+  setField('#travel-stop-wait', profile.stopWaitSeconds);
+  setField('#travel-bus-spacing', profile.busStopFeet);
+  setField('#travel-bus-dwell', profile.busDwellSeconds);
+  setField('#travel-wander', profile.wanderFeet);
+  $('#travel-wander-end').checked = profile.wanderAtEnd;
+  document.querySelectorAll('[data-bus-only]').forEach(field => { field.hidden = mode !== 'bus'; });
+  // The iPhone's own playback moves at one steady speed, so the extras do not apply.
+  const steady = !active && detaching();
+  for (const id of ['#travel-natural', '#travel-start-wait', '#travel-stop-wait', '#travel-bus-spacing', '#travel-bus-dwell', '#travel-wander', '#travel-wander-end']) $(id).disabled = busy || active || steady;
+  $('#route-detach-row').hidden = active || state.devices.find(d => d.id === selectedDeviceId)?.platform !== 'ios';
+  $('#route-detach').checked = travel.detach;
+  $('#route-detach').disabled = busy;
+  return profile;
+}
 function renderRoute() {
-  const route = state.route, active = Boolean(route && state.session && route.status !== 'completed'), inRoute = locationMode === 'route';
+  const route = state.route?.kind === 'wander' ? null : state.route, active = Boolean(route && state.session && route.status !== 'completed'), inRoute = locationMode === 'route';
+  const wander = state.route?.kind === 'wander' && state.session ? state.route : null;
   const sameCompleted = Boolean(route?.status === 'completed' && (!routePlan || routePlan.id === route.id));
   const busy = pending || state.busy;
   const panel = $('.control-panel'), wasActive = panel.classList.contains('route-active');
@@ -371,9 +477,12 @@ function renderRoute() {
     button.setAttribute('aria-pressed', String(button.dataset.locationMode === locationMode));
     button.disabled = busy || (active && button.dataset.locationMode === 'fixed');
   });
+  const profile = renderTravel(route, active, busy), walking = profile.mode === 'walk';
   $('#add-route-stop').disabled = !selectedPlace || active || busy || routeStops.length >= 12;
   $('#plan-route').disabled = routeStops.length < 2 || active || busy;
+  $('#plan-route').textContent = walking ? 'Plan walking route' : 'Plan road route';
   $('#clear-route').disabled = (!routeStops.length && !route) || active || busy;
+  $('#route-provider').textContent = walking ? 'Stops are sent to the FOSSGIS OSRM foot router when you plan. Paths by OpenStreetMap. Internet required.' : 'Stops are sent to OSRM when you plan. Roads by OpenStreetMap. Internet required.';
   setContent('#route-stops', routeStops.map((stop, i) => `<li><span class="route-stop-number">${i + 1}</span><div><strong>${esc(stop.label)}</strong><small>${i === 0 ? 'Start' : i === routeStops.length - 1 ? 'Destination' : 'Via'}</small></div><button class="icon-button" data-remove-stop="${i}" aria-label="Remove stop ${i + 1}" ${active || busy ? 'disabled' : ''}>${icon('x')}</button></li>`).join(''));
   document.querySelectorAll('[data-remove-stop]').forEach(button => { button.onclick = () => {
     routeStops.splice(Number(button.dataset.removeStop), 1); routePlan = null; drawRoute(); renderRoute(); paintIcons();
@@ -381,19 +490,33 @@ function renderRoute() {
   $('#route-summary').hidden = !routePlan;
   // A new plan after a finished route starts at zero: the finished route's progress is not its progress.
   const progress = active || sameCompleted ? route : null;
-  if (routePlan) setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>45 mph · 1 sec updates</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${progress?.traveledMeters || 0}"></progress><p>${sameCompleted ? 'Arrived at destination' : `${routeTime(progress?.remainingSeconds ?? routePlan.durationSeconds)} ${active ? 'remaining' : 'at 45 mph'}`}</p>`);
+  if (routePlan) {
+    const estimate = routeEstimate(routePlan, profile);
+    const stops = Object.entries(estimate.counts).map(([kind, count]) => `${count} ${STOP_NAMES[kind][count === 1 ? 0 : 1]}`).join(' · ') || 'no planned stops';
+    const speed = active && route.status === 'running' ? `${Math.round(route.speedMph ?? 0)} mph now · set ${route.targetMph ?? profile.speedMph}` : `${profile.speedMph} mph`;
+    const steady = !active && !sameCompleted && detaching();
+    const timing = steady ? `About ${routeTime(routePlan.distanceMeters / (profile.speedMph * 0.44704))} at a steady speed` : sameCompleted ? 'Arrived at destination' : active && route.phase === 'wandering' ? 'Arrived · meandering at the destination' : active ? `${routeTime(route.remainingSeconds ?? 0)} remaining` : `About ${routeTime(estimate.seconds)}${estimate.seconds > routePlan.distanceMeters / (profile.speedMph * 0.44704) + 1 ? ' including stops and waits' : ''}`;
+    setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>${MODE_NAMES[profile.mode]} · ${speed} · ${profile.natural && !steady ? stops : 'constant speed'}</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${progress?.traveledMeters || 0}"></progress><p>${timing}</p>`);
+  }
   const device = state.devices.find(d => d.id === selectedDeviceId);
   const otherSession = state.session && state.session.deviceId !== selectedDeviceId;
   const running = route?.status === 'running', paused = route?.status === 'paused';
+  const noun = { drive: 'drive', walk: 'walk', bus: 'bus ride' }[profile.mode];
   $('#route-play').disabled = busy || sameCompleted || (active ? !running && (!paused || !device || otherSession || !['ready', 'setup-required'].includes(device.state)) : !routePlan || device?.state !== 'ready' || Boolean(otherSession));
-  $('#route-play').textContent = busy ? 'Working…' : running ? 'Pause route' : paused ? 'Resume route · 45 mph' : sameCompleted ? 'Route completed' : 'Start route · 45 mph';
-  $('#route-hint').textContent = active || sameCompleted ? route.message : otherSession ? 'Restore the current session before switching phones.' : !routePlan ? 'Add a start and destination, then plan the route.' : !device ? 'Connect a phone to start. The route is ready.' : 'Start moves your phone to the first stop, then follows the road.';
-  if (route?.point && inRoute && (active || sameCompleted)) {
-    const point = [route.point.latitude, route.point.longitude];
+  $('#route-play').textContent = busy ? 'Working…' : running ? 'Pause route' : paused ? `Resume route · ${route.targetMph ?? profile.speedMph} mph` : sameCompleted ? 'Route completed' : detaching() ? `Play on iPhone · ${profile.speedMph} mph` : `Start ${noun} · ${profile.speedMph} mph`;
+  $('#route-hint').textContent = active || sameCompleted ? route.message : otherSession ? 'Restore the current session before switching phones.' : !routePlan ? 'Add a start and destination, then plan the route.' : !device ? 'Connect a phone to start. The route is ready.' : detaching() ? 'Ghost sends the whole route to the iPhone. After that you can unplug it or quit Ghost.' : `Start moves your phone to the first stop, then ${walking ? 'walks the path' : 'follows the road'}.`;
+  const dot = inRoute ? progress?.point : wander?.point;
+  if (dot) {
+    const point = [dot.latitude, dot.longitude];
     if (!routeDot) routeDot = L.circleMarker(point, { radius: 9, color: 'white', weight: 3, fillColor: '#087bff', fillOpacity: 1, className: 'route-location-dot', interactive: false }).addTo(map);
     else routeDot.setLatLng(point);
     routeDot.bringToFront();
   } else if (routeDot) { routeDot.remove(); routeDot = null; }
+  if (wander && !inRoute) {
+    const center = [wander.center.latitude, wander.center.longitude], radius = wander.radiusFeet * 0.3048;
+    if (!wanderCircle) wanderCircle = L.circle(center, { radius, color: '#087bff', weight: 1.5, dashArray: '4 5', fillOpacity: 0.06, interactive: false }).addTo(map);
+    else { wanderCircle.setLatLng(center); wanderCircle.setRadius(radius); }
+  } else if (wanderCircle) { wanderCircle.remove(); wanderCircle = null; }
 }
 
 function renderSaved() {
@@ -409,12 +532,17 @@ function renderSaved() {
   document.querySelectorAll('[data-delete]').forEach((button) => { button.onclick = () => runOperation(() => api.deletePlace(button.dataset.delete), 'Place removed.'); });
 }
 
+function routeTitle(route) {
+  if (route.kind === 'wander') return route.status === 'paused' ? 'Meander paused' : 'Meandering around the pin';
+  if (route.status === 'running') return route.phase === 'wandering' ? 'Arrived · meandering' : { walk: 'Walking the route', bus: 'Riding the bus route' }[route.mode] || 'Following route';
+  return { paused: 'Route paused', completed: 'Arrived', starting: 'Starting route…' }[route.status] || 'Route';
+}
 function renderSession() {
   const session = state.session;
   const sessionElement = $('#session-status');
-  sessionElement.classList.toggle('is-active', session?.status === 'active');
+  sessionElement.classList.toggle('is-active', ['active', 'pinned'].includes(session?.status));
   sessionElement.classList.toggle('needs-attention', ['unknown', 'error', 'waiting'].includes(session?.status));
-  const labels = { active: 'Simulation active', applying: 'Setting location…', reconnecting: 'Reconnecting to your phone…', waiting: 'Waiting for your phone', stopping: 'Stopping simulation…', unknown: 'Location state unverified', error: 'Session needs attention' };
+  const labels = { active: 'Simulation active', applying: 'Setting location…', reconnecting: 'Reconnecting to your phone…', waiting: 'Waiting for your phone', stopping: 'Stopping simulation…', unknown: 'Location state unverified', error: 'Session needs attention', pinned: session?.detached === 'route' ? 'Route playing on iPhone' : 'Pinned on iPhone' };
   const refreshDate = session?.lastRefreshAt ? new Date(session.lastRefreshAt) : null;
   const hasRefresh = refreshDate && Number.isFinite(refreshDate.getTime());
   const commandAck = session?.refreshSource === 'command-ack';
@@ -424,9 +552,11 @@ function renderSession() {
   const refreshCount = Number.isFinite(session?.refreshCount) ? Math.max(0, session.refreshCount) : null;
   const refreshText = hasRefresh ? `<small id="session-refresh" class="session-refresh" aria-live="off"><span>${confirmationLabel}: <time datetime="${esc(refreshDate.toISOString())}">${esc(refreshDate.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' }))}</time>${refreshCount === null ? '' : ` · ${commandAck ? 'Updates acknowledged' : 'Refreshes'}: ${refreshCount}`}</span><span>${confirmationScope}</span></small>` : '';
   const recovering = ['waiting', 'unknown', 'error'].includes(session?.status);
+  const arrival = session?.status === 'pinned' && session.detached === 'route' ? new Date(session.arrivesAt) : null;
+  const arrivalText = arrival && Number.isFinite(arrival.getTime()) ? `<span class="session-recovery">${arrival > Date.now() ? `Arrives around ${esc(arrival.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}.` : 'Should be at the destination now.'}</span>` : '';
   const recoveryText = recovering ? `<span class="session-recovery">${session.autoReconnect ? 'Ghost will retry this phone automatically. Restore cancels retry.' : 'Reconnect this phone, then retry or restore.'}</span>` : '';
   const statusIcon = session?.status === 'reconnecting' ? 'refresh-cw' : session ? ['unknown', 'error', 'waiting'].includes(session.status) ? 'help-circle' : 'map-pin' : 'circle';
-  setContent('#session-status', `<span class="session-status-icon">${icon(statusIcon, session?.status === 'reconnecting' ? 'spin' : '')}</span><div><strong>${session ? session.status === 'active' && state.route ? ({ running: 'Following route · 45 mph', paused: 'Route paused', completed: 'Arrived', starting: 'Starting route…' }[state.route.status]) : labels[session.status] || 'Session needs attention' : 'Ready'}</strong><span>${esc(state.route?.message || session?.message || (session ? session.label || 'Keep your phone connected.' : state.devices.some((device) => device.state === 'ready') ? 'Choose a place to begin.' : 'Connect a phone and choose a place.'))}</span>${recoveryText}${refreshText}</div>${session?.status === 'active' ? '<span class="live-tag"><span></span>Active</span>' : ''}`);
+  setContent('#session-status', `<span class="session-status-icon">${icon(statusIcon, session?.status === 'reconnecting' ? 'spin' : '')}</span><div><strong>${session ? session.status === 'active' && state.route ? routeTitle(state.route) : labels[session.status] || 'Session needs attention' : 'Ready'}</strong><span>${esc(state.route?.message || session?.message || (session ? session.label || 'Keep your phone connected.' : state.devices.some((device) => device.state === 'ready') ? 'Choose a place to begin.' : 'Connect a phone and choose a place.'))}</span>${arrivalText}${recoveryText}${session?.status === 'pinned' ? '' : refreshText}</div>${session?.status === 'active' ? '<span class="live-tag"><span></span>Active</span>' : session?.status === 'pinned' ? '<span class="live-tag"><span></span>On phone</span>' : ''}`);
 }
 
 function renderRuntime() {
@@ -482,7 +612,7 @@ function renderView() {
   $('#saved-nav-button').setAttribute('aria-pressed', String(showingSaved));
   $('#panel-eyebrow').textContent = showingSaved ? 'Library' : 'Location';
   $('#panel-title').textContent = showingSaved ? 'Saved places' : locationMode === 'route' ? 'Follow a route' : 'Set a location';
-  $('#panel-subtitle').textContent = showingSaved ? 'Select a place to return to the map.' : locationMode === 'route' ? 'Choose stops. Move along the road at 45 mph.' : 'Choose a phone and a point on the map.';
+  $('#panel-subtitle').textContent = showingSaved ? 'Select a place to return to the map.' : locationMode === 'route' ? 'Choose stops, then drive, walk or ride a bus with natural stops.' : 'Choose a phone and a point on the map.';
 }
 
 function handoffPhone() {
@@ -517,7 +647,17 @@ async function switchToWifi() {
   if (result && $('#wifi-dialog').open) $('#wifi-dialog').close();
 }
 
-function render() { renderConnections(); renderView(); renderDevices(); renderDestination(); renderActions(); renderRoute(); renderSaved(); renderSession(); renderRuntime(); renderSetup(); if ($('#onboarding-dialog').open) renderOnboarding(); paintIcons(); }
+function renderMac() {
+  const mac = state.macBrowser;
+  $('#mac-section').hidden = !mac?.supported;
+  $('#mac-status').textContent = mac?.open ? `Websites in the ${mac.browser} window see ${mac.place.label}. Other Mac apps keep your real location.` : 'Opens a separate browser window where websites see the selected pin. No phone needed. Other Mac apps keep your real location.';
+  $('#mac-open').textContent = mac?.open ? 'Move browser here' : 'Open browser here';
+  $('#mac-open').disabled = pending || !selectedPlace;
+  $('#mac-close').hidden = !mac?.open;
+  $('#mac-close').disabled = pending;
+}
+
+function render() { renderMac(); renderConnections(); renderView(); renderDevices(); renderDestination(); renderActions(); renderRoute(); renderSaved(); renderSession(); renderRuntime(); renderSetup(); if ($('#onboarding-dialog').open) renderOnboarding(); paintIcons(); }
 
 function openOnboarding() {
   surveyHost = state.preferences.hostPlatform || detectedHost;
@@ -571,7 +711,40 @@ $('#setup-scan').onclick = async () => { const result = await runOperation(() =>
 $('#change-configuration').onclick = openOnboarding;
 $('#rerun-onboarding').onclick = () => { $('#settings-dialog').close(); openOnboarding(); };
 $('#save-button').onclick = () => openSave();
-$('#apply-button').onclick = () => { if (selectedPlace && selectedDeviceId) runOperation(() => api.applyLocation({ deviceId: selectedDeviceId, ...selectedPlace })); };
+$('#apply-button').onclick = () => {
+  if (!selectedPlace || !selectedDeviceId) return;
+  runOperation(() => detaching() ? api.pinLocation({ deviceId: selectedDeviceId, ...selectedPlace }) : travel.pinWander ? api.startWander({ deviceId: selectedDeviceId, ...selectedPlace, radiusFeet: travel.pinWanderFeet }) : api.applyLocation({ deviceId: selectedDeviceId, ...selectedPlace }));
+};
+const numberInput = (id, min, max) => { const value = Number($(id).value); return Number.isFinite(value) && $(id).value !== '' ? Math.min(max, Math.max(min, value)) : null; };
+function updateTravel(change) { travel = { ...travel, ...change }; saveTravel(); renderRoute(); renderActions(); paintIcons(); }
+$('#pin-detach').onchange = () => updateTravel({ detach: $('#pin-detach').checked });
+$('#route-detach').onchange = () => updateTravel({ detach: $('#route-detach').checked });
+$('#pin-wander').onchange = () => updateTravel({ pinWander: $('#pin-wander').checked });
+$('#pin-wander-radius').onchange = () => { const feet = numberInput('#pin-wander-radius', 1, 2000); if (feet != null) updateTravel({ pinWanderFeet: feet }); else renderActions(); };
+document.querySelectorAll('[data-travel-mode]').forEach(button => { button.onclick = () => {
+  const mode = button.dataset.travelMode;
+  // Walking uses a different routing network, so a road plan must be replanned (and vice versa).
+  if (routePlan && routingProfile(mode) !== routingProfile(routePlan.mode || 'drive')) { routePlan = null; drawRoute(); }
+  updateTravel({ mode });
+}; });
+function setSpeed(id) {
+  const route = state.route, range = speedRange(travel.mode), mph = numberInput(id, range.min, range.max);
+  if (mph == null) { renderRoute(); return; }
+  const live = route?.kind === 'route' && state.session && ['running', 'paused', 'starting'].includes(route.status);
+  const mode = live ? route.mode : travel.mode;
+  travel = { ...travel, speeds: { ...travel.speeds, [mode]: Math.round(mph * 10) / 10 } }; saveTravel();
+  if (id === '#travel-speed-range') $('#travel-speed').value = travel.speeds[mode];
+  if (!live) { renderRoute(); return; }
+  clearTimeout(speedTimer);
+  speedTimer = setTimeout(() => api.updateRouteSpeed(travel.speeds[mode]).then(acceptState).catch(error => notify(error.message, true)), 250);
+}
+$('#travel-speed-range').oninput = () => setSpeed('#travel-speed-range');
+$('#travel-speed').onchange = () => setSpeed('#travel-speed');
+$('#travel-natural').onchange = () => updateTravel({ natural: $('#travel-natural').checked });
+$('#travel-wander-end').onchange = () => updateTravel({ wanderAtEnd: $('#travel-wander-end').checked });
+for (const [id, key, min, max] of [['#travel-start-wait', 'startWaitMinutes', 0, 120], ['#travel-stop-wait', 'stopWaitSeconds', 0, 7200], ['#travel-bus-spacing', 'busStopFeet', 300, 15000], ['#travel-bus-dwell', 'busDwellSeconds', 0, 600], ['#travel-wander', 'wanderFeet', 0, 2000]]) {
+  $(id).onchange = () => { const value = numberInput(id, min, max); if (value == null) renderRoute(); else updateTravel({ [key]: value }); };
+}
 document.querySelectorAll('[data-location-mode]').forEach(button => { button.onclick = () => { locationMode = button.dataset.locationMode; drawRoute(); render(); }; });
 $('#add-route-stop').onclick = () => {
   if (!selectedPlace || routeStops.length >= 12) return;
@@ -583,13 +756,21 @@ $('#clear-route').onclick = async () => {
   drawRoute(); render();
 };
 $('#plan-route').onclick = async () => {
-  const planned = await runOperation(() => api.planRoute(routeStops));
+  const planned = await runOperation(() => api.planRoute({ stops: routeStops, mode: travel.mode }));
   if (planned) { routePlan = planned; drawRoute(); fitRoute(); renderRoute(); paintIcons(); }
 };
-$('#route-play').onclick = () => runOperation(() => state.route?.status === 'running' ? api.pauseRoute() : state.route?.status === 'paused' ? api.resumeRoute() : api.startRoute({ deviceId: selectedDeviceId, routeId: routePlan?.id }));
+$('#route-play').onclick = () => runOperation(() => state.route?.status === 'running' ? api.pauseRoute() : state.route?.status === 'paused' ? api.resumeRoute() : (detaching() ? api.playRouteOnPhone : api.startRoute)({ deviceId: selectedDeviceId, routeId: routePlan?.id, profile: travelProfile() }));
 $('#restore-button').onclick = () => runOperation(() => api.stopLocation(), 'Restore command accepted. Phone apps may need a moment to refresh.', 'restore');
+$('#mac-open').onclick = () => { if (selectedPlace) runOperation(() => api.setMacBrowser(selectedPlace), 'Browser location set. Reload a page that was already open.'); };
+$('#mac-close').onclick = () => runOperation(() => api.closeMacBrowser());
 $('#toast-close').onclick = () => { $('#toast').hidden = true; clearTimeout(toastTimer); };
 $('#install-runtime').onclick = () => runOperation(() => api.installRuntime(), 'Device tools checked.');
+document.querySelectorAll('[data-theme-choice]').forEach(button => { button.onclick = () => {
+  theme = button.dataset.themeChoice;
+  try { localStorage.setItem(THEME_KEY, theme); } catch {}
+  applyTheme();
+}; });
+applyTheme();
 $('#restore-preference').onchange = () => runOperation(() => api.updatePreferences({ restoreOnQuit: $('#restore-preference').checked }));
 $('#provider-form').onsubmit = (event) => { event.preventDefault(); const url = $('#provider-url').value.trim(); try { if (new URL(url).protocol !== 'https:') throw new Error(); } catch { notify('Use a valid HTTPS URL for your search provider.', true); return; } runOperation(() => api.updatePreferences({ geocoderUrl: url }), 'Search endpoint saved.'); };
 $('#reset-provider').onclick = () => { $('#provider-url').value = 'https://photon.komoot.io/api/'; runOperation(() => api.updatePreferences({ geocoderUrl: 'https://photon.komoot.io/api/' }), 'Default search endpoint restored.'); };
@@ -674,6 +855,9 @@ api.getState().then(async next => {
   acceptState(next);
   if (api.getRoute) {
     const planned = await api.getRoute();
-    if (planned) { routePlan = planned; routeStops = planned.waypoints; drawRoute(); renderRoute(); paintIcons(); }
+    if (planned) {
+      if (planned.mode && routingProfile(planned.mode) !== routingProfile(travel.mode)) travel = { ...travel, mode: planned.mode };
+      routePlan = planned; routeStops = planned.waypoints; drawRoute(); renderRoute(); paintIcons();
+    }
   }
 }).catch((error) => notify(`Ghost could not initialize: ${error.message}`, true));

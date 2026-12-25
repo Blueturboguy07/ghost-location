@@ -155,6 +155,9 @@ try {
   assert.deepEqual(routeCalls.map(c => c.method), ['planRoute', 'startRoute', 'pauseRoute', 'resumeRoute']);
   assert.equal(routeCalls[1].deviceId, phone.id);
   assert.equal(routeCalls[1].routeId, 'test-route');
+  assert.equal(routeCalls[0].mode, 'drive', 'Planning sends the travel mode.');
+  assert.equal(routeCalls[1].profile.mode, 'drive'); assert.equal(typeof routeCalls[1].profile.speedMph, 'number');
+  assert.notEqual(await page.locator('#travel-speed').inputValue(), '', 'The live speed field shows the route speed.');
   const artifacts = path.join(root, 'artifacts'); await mkdir(artifacts, {recursive: true});
   await page.waitForTimeout(1000);
   await page.screenshot({path: path.join(artifacts, 'ghost-route-playback.png')});
@@ -207,6 +210,17 @@ try {
   await page.getByRole('button', {name: 'Close connection settings', exact: true}).click();
   assert.match(await page.locator('#connection-options').textContent(), /Wi-Fi/);
   console.log('PASS: Wi-Fi prompt, dismissal, active-route handoff, separate Android pairing/connect ports, persistent drafts and pairing-code cleanup.');
+  // The Mac browser needs a pin but no phone; none is connected at this point.
+  await page.locator('[data-location-mode="fixed"]').click();
+  await page.locator('#mac-open').click();
+  await page.locator('#mac-close').waitFor();
+  assert.match(await page.locator('#mac-status').textContent(), /Google Chrome window see/);
+  await page.locator('#mac-section').scrollIntoViewIfNeeded();
+  await page.screenshot({path: path.join(artifacts, 'ghost-mac-browser.png')});
+  await page.locator('#mac-close').click();
+  await page.locator('#mac-close').waitFor({state: 'hidden'});
+  assert.deepEqual((await page.evaluate(() => window.ghostFixture.getCalls())).map(call => call.method).slice(-2), ['setMacBrowser', 'closeMacBrowser']);
+  console.log('PASS: Mac browser opens at the pin and closes without a phone.');
   assert.deepEqual(rendererErrors, [], 'The renderer raised an error.');
   const blockedRequests = await application.evaluate(() => globalThis.ghostRendererFixture.blockedRequests);
   assert.ok(blockedRequests > 0, 'The fixture did not demonstrate that external map requests were blocked.');

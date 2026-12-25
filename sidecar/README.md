@@ -8,16 +8,17 @@ connection-disconnected event implementations.
 Developer image: iPhones listed in the PersonalizedDMG build manifest mount that
 image over lockdown, as before. A newer iPhone that the DMG does not list (the
 Dec 2026 report: KeyError 'ApBoardID' on iOS 27.2.1) gets the device-agnostic
-Cryptex1 image, installed over cryptexd right after the RSD tunnel opens.
+Cryptex1 image, installed over cryptexd right after the RSD tunnel opens. This
+applies over USB, over Wi-Fi and in iPhone unplugged mode.
 `test_new_iphone.py` covers both paths.
 
 ## Build
 
-Use Python 3.12 on a native Windows x64, macOS Intel, or macOS Apple Silicon host:
+Use Python 3.13+ on a native Windows x64, macOS Intel, or macOS Apple Silicon host:
 
 ```sh
 # Optional when python3 / python is not the intended interpreter:
-GHOST_BUILD_PYTHON=/path/to/python3.12 node scripts/build-ios-sidecar.mjs
+GHOST_BUILD_PYTHON=/path/to/python3.13 node scripts/build-ios-sidecar.mjs
 ```
 
 PowerShell: set `$env:GHOST_BUILD_PYTHON = 'C:\path\python.exe'` before running
