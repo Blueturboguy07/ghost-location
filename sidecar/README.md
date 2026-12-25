@@ -1,9 +1,16 @@
 # iPhone bridge
 
 The app communicates with `ios_bridge.py` over a private JSONL child-process pipe.
-The runtime pins pymobiledevice3 11.12.4 (GPL-3.0-or-later). The Python API was
+The runtime pins pymobiledevice3 11.82.0 (GPL-3.0-or-later). The Python API was
 checked against that published wheel, including its DVT acknowledgement and
 connection-disconnected event implementations.
+
+Developer image: iPhones listed in the PersonalizedDMG build manifest mount that
+image over lockdown, as before. A newer iPhone that the DMG does not list (the
+Dec 2026 report: KeyError 'ApBoardID' on iOS 27.2.1) gets the device-agnostic
+Cryptex1 image, installed over cryptexd right after the RSD tunnel opens. This
+applies over USB, over Wi-Fi and in iPhone unplugged mode.
+`test_new_iphone.py` covers both paths.
 
 ## Build
 

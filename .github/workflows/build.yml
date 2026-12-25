@@ -2,6 +2,13 @@ name: Build native desktop installers
 
 on:
   push:
+    # publik-build.yml builds the telemetry/** branches and the signin-gate branch.
+    branches-ignore:
+      - 'telemetry/**'
+      - 'signin-gate'
+    tags:
+      - '**'
+      - '!v*-updtest*' # v0.0.0-updtest.* tags belong to updater-proof.yml test runs
   pull_request:
   workflow_dispatch:
 
@@ -11,6 +18,12 @@ permissions:
 concurrency:
   group: native-build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
+# A build machine does not check publik's update feed (electron/publik-updater.cjs), and publik
+# telemetry is off on build machines: a test run is not a user.
+env:
+  PUBLIK_UPDATES: '0'
+  DO_NOT_TRACK: "1"
 
 jobs:
   package:
@@ -89,3 +102,7 @@ jobs:
             resources/ios/**/build-dependencies.txt
             sidecar/build/**/warn-ghost-ios.txt
             release/builder-effective-config.yaml
+
+  # No release job: scripts/publik-release.sh makes a release (docs/updates.md, Cut a release). It takes the
+  # Windows installer from publik-build.yml, which builds with the publik app token. This workflow builds
+  # without the token, so its files never go on a release, and a pushed tag changes no release.

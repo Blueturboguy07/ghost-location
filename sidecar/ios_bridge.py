@@ -17,7 +17,7 @@ import re
 import sys
 
 PROTOCOL_VERSION = 1
-PINNED_VERSION = "11.12.4"
+PINNED_VERSION = "11.82.0"
 REFRESH_INTERVAL = 1.0
 LOCATION_ACK_TIMEOUT = 5.0
 # Up to four 2s Bonjour rounds plus lockdown handshakes; below the backend's 15s request limit.
@@ -30,7 +30,6 @@ STANDALONE_ACTIONS = {"pin": "setsimulatedlocation", "play": "startlocationsimul
 # 3000 points (a ~180 KB XPC message) is the largest route verified on a phone.
 MAX_PLAY_WAYPOINTS = 3000
 MAX_REQUEST_BYTES = 1_000_000
-HTTP2_MAX_FRAME = 16384
 PROTOCOL_OUT = sys.stdout
 # Third-party prints must never corrupt the protocol stream.
 sys.stdout = sys.stderr
@@ -40,16 +39,20 @@ from packaging.version import Version
 from pymobiledevice3 import usbmux
 from pymobiledevice3.bonjour import browse_mobdev2, browse_remotepairing
 from pymobiledevice3.common import get_home_folder
-from pymobiledevice3.exceptions import AlreadyMountedError, ConnectionTerminatedError, RemotePairingCompletedError
+from pymobiledevice3.exceptions import (AlreadyMountedError, ConnectionTerminatedError, NoSuchBuildIdentityError,
+                                         RemotePairingCompletedError)
 from pymobiledevice3.lockdown import create_using_tcp, create_using_usbmux
 from pymobiledevice3.pair_records import get_remote_pairing_record_filename, iter_remote_paired_identifiers
-from pymobiledevice3.remote import remotexpc, userspace_tunnel
+from pymobiledevice3.remote import userspace_tunnel
 from pymobiledevice3.remote.core_device.core_device_service import CoreDeviceService
 from pymobiledevice3.remote.tunnel_service import (CoreDeviceTunnelProxy, RemotePairingLockdownService,
                                                    RemotePairingTunnelService)
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
-from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMounter, fetch_personalized_ddi
+from pymobiledevice3.services.cryptexd import fetch_cryptex_ddi
+from pymobiledevice3.services.mobile_image_mounter import (PersonalizedDdi, PersonalizedImageMounter,
+                                                           auto_mount_personalized, fetch_personalized_ddi,
+                                                           select_build_identity)
 
 
 class WifiError(ConnectionError):
@@ -223,12 +226,25 @@ async def connection_lockdown(udid, autopair=False):
 
 
 async def mount_developer_image(provider):
+    """Mount the DMG image. Returns False for an iPhone the DMG does not list.
+
+    The DMG lists only the iPhones known when it was built. A newer one takes the
+    device-agnostic Cryptex1 image instead (Bridge.install_cryptex).
+    """
     async with PersonalizedImageMounter(provider) as mounter:
-        if not await mounter.is_image_mounted("Personalized"):
-            # Keep potentially slow first-run download off the session event loop.
-            image, manifest, trustcache = await asyncio.to_thread(fetch_personalized_ddi)
-            with suppress(AlreadyMountedError):
-                await mounter.mount(image, manifest, trustcache)
+        if await mounter.is_image_mounted("Personalized"):
+            return True
+        # Keep potentially slow first-run download off the session event loop.
+        image, manifest, trustcache = await asyncio.to_thread(fetch_personalized_ddi)
+        try:
+            select_build_identity(plistlib.loads(manifest.read_bytes()),
+                                  await mounter.query_personalization_identifiers())
+        except NoSuchBuildIdentityError:
+            return False
+    async with PersonalizedImageMounter(provider) as mounter:
+        with suppress(AlreadyMountedError):
+            await mounter.mount(image, manifest, trustcache)
+    return True
 
 
 async def wifi_tunnel_service(udid):
@@ -283,33 +299,18 @@ def remember_host_identity(udid, identifier):
 async def strict_usb_provider(serial, autopair, remotepairing_fallback=False):
     """Use only the requested transport; retain the pinned rootless tunnel lifecycle."""
     if CONNECTION.get() == "wifi":
-        return await wifi_tunnel_service(serial), None
+        return userspace_tunnel.TunnelProvider(await wifi_tunnel_service(serial), None)
     lockdown = await connection_lockdown(serial, autopair=False)
     try:
         if not lockdown.paired:
             raise RuntimeError("Unlock the iPhone and trust this computer first.")
-        return await CoreDeviceTunnelProxy.create(lockdown), lockdown
+        return userspace_tunnel.TunnelProvider(await CoreDeviceTunnelProxy.create(lockdown), lockdown)
     except BaseException:
         await lockdown.close()
         raise
 
 
 userspace_tunnel._create_no_root_tunnel_provider = strict_usb_provider
-
-
-async def send_request_in_frames(self, data, wanting_reply=False):
-    # Upstream writes each XPC message as one HTTP/2 DATA frame, and the phone rejects
-    # frames over 16 KB ("too large frame size"). A route needs several frames.
-    wrapper = remotexpc.create_xpc_wrapper(data, message_id=self.next_message_id[remotexpc.ROOT_CHANNEL],
-                                           wanting_reply=wanting_reply)
-    for offset in range(0, len(wrapper), HTTP2_MAX_FRAME):
-        self.writer.write(remotexpc.DataFrame(stream_id=remotexpc.ROOT_CHANNEL,
-                                              data=wrapper[offset:offset + HTTP2_MAX_FRAME]).serialize())
-    await self.writer.drain()
-    self.next_message_id[remotexpc.ROOT_CHANNEL] += 1
-
-
-remotexpc.RemoteXPCConnection.send_request = send_request_in_frames
 
 
 class Bridge:
@@ -401,7 +402,10 @@ class Bridge:
             if not await lockdown.get_developer_mode_status():
                 raise RuntimeError("Enable Developer Mode in Settings → Privacy & Security, restart, and confirm it.")
             if CONNECTION.get() == "usb":
-                await mount_developer_image(lockdown)
+                if not await mount_developer_image(lockdown):
+                    # The Cryptex1 image needs the RSD tunnel: install_cryptex() runs once it opens.
+                    return {"ready": True, "developerImage": "cryptex",
+                            "message": "iPhone developer services are ready."}
                 return {"ready": True, "message": "iPhone developer services are ready."}
         # iOS refuses the image mounter over a Wi-Fi lockdown; mount through the
         # tunnel instead. An existing session already holds the one-per-process
@@ -412,7 +416,7 @@ class Bridge:
             try:
                 if rsd.udid != udid:
                     raise RuntimeError("Connected iPhone does not match the selected device.")
-                await mount_developer_image(rsd)
+                await self.mount_through_tunnel(rsd)
             finally:
                 try:
                     await asyncio.wait_for(tunnel.aclose(), 8)
@@ -420,6 +424,24 @@ class Bridge:
                     self.transport_error = error
                     raise
         return {"ready": True, "message": "iPhone developer services are ready."}
+
+    async def mount_through_tunnel(self, rsd, prepared=None):
+        """Finish the developer image over an open tunnel; USB has normally mounted it already."""
+        if CONNECTION.get() == "wifi":
+            if not await mount_developer_image(rsd):
+                await self.install_cryptex(rsd)
+        elif prepared and prepared.get("developerImage") == "cryptex":
+            await self.install_cryptex(rsd)
+
+    async def install_cryptex(self, rsd):
+        """Install the Cryptex1 developer image over the tunnel (iPhones the DMG does not list)."""
+        async with PersonalizedImageMounter(rsd) as mounter:
+            if await mounter.is_image_mounted("Personalized"):
+                return
+        # Keep the first-run download off the session event loop; the install reads this cache.
+        await asyncio.to_thread(fetch_cryptex_ddi)
+        with suppress(AlreadyMountedError):
+            await auto_mount_personalized(rsd, image=PersonalizedDdi.CRYPTEX)
 
     async def connect(self, udid):
         if self.transport_error:
@@ -440,15 +462,14 @@ class Bridge:
                 await self.fail_session(session, "iPhone developer connection ended. Location state is unknown.")
             else:
                 raise RuntimeError("Restore the active iPhone location before switching devices.")
-        await self.prepare(udid, mount=False)
+        prepared = await self.prepare(udid, mount=False)
         stack = AsyncExitStack()
         try:
             tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing_fallback=False)
             rsd = await stack.enter_async_context(tunnel)
             if rsd.udid != udid:
                 raise RuntimeError("Connected iPhone does not match the selected device.")
-            if CONNECTION.get() == "wifi":
-                await mount_developer_image(rsd)
+            await self.mount_through_tunnel(rsd, prepared)
             dvt = await stack.enter_async_context(DvtProvider(rsd))
             location = await stack.enter_async_context(LocationSimulation(dvt))
         except BaseException:
@@ -473,15 +494,14 @@ class Bridge:
             await self.close_session(clear=False)
         if self.transport_error:
             raise RuntimeError("The previous iPhone transport did not close completely. Reset the connection to retry.")
-        await self.prepare(udid, mount=CONNECTION.get() == "usb")
+        prepared = await self.prepare(udid, mount=CONNECTION.get() == "usb")
         stack = AsyncExitStack()
         try:
             tunnel = userspace_tunnel.UserspaceRsdTunnel(serial=udid, autopair=False, remotepairing_fallback=False)
             rsd = await stack.enter_async_context(tunnel)
             if rsd.udid != udid:
                 raise RuntimeError("Connected iPhone does not match the selected device.")
-            if CONNECTION.get() == "wifi":
-                await mount_developer_image(rsd)
+            await self.mount_through_tunnel(rsd, prepared)
             if STANDALONE_SERVICE not in rsd.peer_info.get("Services", {}):
                 raise RuntimeError("This iPhone cannot keep a location by itself. Update iOS, or keep the phone connected.")
             service = await stack.enter_async_context(CoreDeviceService(rsd, STANDALONE_SERVICE))
@@ -495,7 +515,7 @@ class Bridge:
                 raise
 
     def session_usable(self, session):
-        # _closed is pinned 11.12.4's immediate close flag; wait_disconnected()
+        # _closed is the pinned DTXConnection's immediate close flag; wait_disconnected()
         # only completes after socket/channel cleanup, which can take seconds.
         return (self.session is session and session.get("valid", True) and
                 not getattr(getattr(session.get("dvt"), "dtx", None), "_closed", False) and

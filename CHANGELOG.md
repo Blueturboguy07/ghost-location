@@ -1,22 +1,16 @@
 # Changelog
 
-## 0.1.10
+## Unreleased
 
 - Fix: Wi-Fi pairing could stop working after the computer's hostname changed. The identity the phone paired with is now stored in its pairing record.
 - Switch to Wi-Fi checks both the phone's identity and its tunnel before leaving USB, and explains the problem: the phone is not on this Wi-Fi, its pairing was refused, or it was not found.
 - Wi-Fi reconnects try the phone's last working address before searching again. The Mac app declares the RemotePairing Bonjour service.
 - Mac menu bar icon: click the ghost for a small map, search or click a place, and set or stop the location of Ghost's browser window. A green dot shows while it is active. Closing the main window on a Mac now keeps Ghost in the menu bar; Quit Ghost still restores the phone.
 - This Mac: open a separate Chrome, Edge or Brave window where websites see the selected pin. macOS does not let third-party apps change the system location, so other Mac apps are unaffected.
-
-## 0.1.9
-
 - iPhone unplugged mode. **Keep after unplugging** hands a fixed pin to the phone's own CoreDevice location simulation, so it stays after you unplug or quit Ghost, until you restore it. **Play on the iPhone so you can unplug** sends a planned route that the phone plays by itself at a steady speed.
-- Large CoreDevice messages are split into 16 KB HTTP/2 frames. Phone-played routes are simplified to at most 3000 points while keeping corners.
+- Phone-played routes are simplified to at most 3000 points while keeping corners.
 - Dark mode, including a darkened map. It follows the system by default, and Settings → Appearance can force Light or Dark.
 - The settings footer shows the current version.
-
-## 0.1.8
-
 - Choose Drive, Walk or Bus for routes. Walking routes use OpenStreetMap footpaths through the FOSSGIS OSRM foot router.
 - Set any speed in mph (drive 1–150, bus 1–80, walk 0.5–15); a running route accepts speed changes live and eases to them.
 - Natural stops: accelerate and brake gently, slow for corners based on road geometry, and stop at some lights, stop signs or crosswalks at real intersections from the routing service. Freeways are left free-flowing. Signal timing is simulated and seeded per route, so estimates match playback.
@@ -25,6 +19,39 @@
 - Fixed locations can meander around the pin within a chosen radius, with irregular pauses.
 - Fix: Set location and Update location were disabled whenever the phone was connected over Wi-Fi.
 - Route time estimates include stops and waits.
+
+## 0.1.13
+
+- Newer iPhones work: an iPhone that Apple's developer disk image does not list yet (seen on iOS 27.2.1 as "KeyError: 'ApBoardID'") now gets the Cryptex1 developer image, so Ghost can set its location.
+
+## 0.1.12
+
+After you sign in with publik, Ghost opens at once. Ghost uses no AI, so it never asks you to get a plan.
+
+- No change in what you see: Ghost 0.1.11 also opened at once after the sign-in. This release updates Ghost's copy of the publik sign-in module.
+
+## 0.1.11
+
+No change in the app. Ghost 0.1.11 is the same app as 0.1.10.
+
+- This is the first version that reaches you through the self-updater.
+- It is the first release made with one command (`scripts/publik-release.sh`).
+
+## 0.1.10
+
+- Ghost updates itself on macOS (Apple chip and Intel) and Windows. It checks publik's signed update feed at launch, every 24 hours and from **Check for Updates…** (macOS: the Ghost menu). It verifies the feed signature and the sha512 of the download before it installs anything, then asks "Restart now?" or **Later**. Ghost never restarts by itself. `PUBLIK_UPDATES=0` turns the automatic checks off. See [docs/updates.md](docs/updates.md).
+- Ghost 0.1.9 and older have no updater: install 0.1.10 by hand one time. Later versions install themselves.
+- No other change to the app.
+
+## 0.1.9
+
+- Ghost opens with Sign in with publik. The sign-in window comes first; the setup wizard, the phone scan and the macOS Local Network prompt start only after you sign in. Ghost uses no AI, so there is no plan step. A run from source skips the sign-in.
+- One publik module (`electron/publik.mjs`) now does the sign-in and the usage counts. The counts start after the sign-in and carry this computer's publik key, so publik counts a signed-in person once. `DO_NOT_TRACK=1` or `PUBLIK_TELEMETRY=0` still turns them off.
+- CI checks the gate, the self-test line and the usage count in the packaged Mac and Windows apps against a local fake publik.
+
+## 0.1.8
+
+- Same app as 0.1.7, plus anonymous usage counts: installed builds tell Publik that the app opened and, every 30 minutes, that it still runs. No locations, device identifiers or other content are sent. `DO_NOT_TRACK=1` turns it off. See README, "Usage counts".
 
 ## 0.1.7
 

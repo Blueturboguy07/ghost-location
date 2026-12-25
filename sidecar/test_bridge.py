@@ -381,7 +381,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(bridge_module, "RemotePairingTunnelService", side_effect=service):
             token = bridge_module.CONNECTION.set("wifi")
             try:
-                provider, lockdown = await bridge_module.strict_usb_provider(udid, autopair=False)
+                result = await bridge_module.strict_usb_provider(udid, autopair=False)
+                self.assertIsInstance(result, bridge_module.userspace_tunnel.TunnelProvider)
+                provider, lockdown = result
             finally:
                 bridge_module.CONNECTION.reset(token)
         # Link-local addresses also reach a cabled phone over USB, so never use them for Wi-Fi.
@@ -416,7 +418,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_pin_hands_over_from_live_stream_and_disconnects(self):
         bridge, session, _ = self.connected_bridge()
         rsd, tunnel, service = self.standalone_patches()
-        with patch.object(bridge, "prepare", AsyncMock()) as prepare, \
+        with patch.object(bridge, "prepare", AsyncMock(return_value={"ready": True})) as prepare, \
                 patch.object(bridge_module.userspace_tunnel, "UserspaceRsdTunnel", return_value=tunnel), \
                 patch.object(bridge_module, "CoreDeviceService", return_value=service):
             result = await bridge.dispatch("pin", {"udid": "phone", "latitude": 42, "longitude": -71.5})
@@ -433,7 +435,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_play_sends_route_and_validates_points(self):
         bridge = bridge_module.Bridge()
         rsd, tunnel, service = self.standalone_patches()
-        with patch.object(bridge, "prepare", AsyncMock()), \
+        with patch.object(bridge, "prepare", AsyncMock(return_value={"ready": True})), \
                 patch.object(bridge_module.userspace_tunnel, "UserspaceRsdTunnel", return_value=tunnel), \
                 patch.object(bridge_module, "CoreDeviceService", return_value=service):
             with self.assertRaises(ValueError):
@@ -450,26 +452,13 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_unpin_without_location_service_explains_and_closes_tunnel(self):
         bridge = bridge_module.Bridge()
         rsd, tunnel, service = self.standalone_patches(services=())
-        with patch.object(bridge, "prepare", AsyncMock()), \
+        with patch.object(bridge, "prepare", AsyncMock(return_value={"ready": True})), \
                 patch.object(bridge_module.userspace_tunnel, "UserspaceRsdTunnel", return_value=tunnel), \
                 patch.object(bridge_module, "CoreDeviceService", return_value=service):
             with self.assertRaisesRegex(RuntimeError, "cannot keep a location"):
                 await bridge.dispatch("unpin", {"udid": "phone"})
         tunnel.__aexit__.assert_awaited_once()
         self.assertIsNone(bridge.transport_error)
-
-    async def test_large_xpc_messages_are_split_into_16k_frames(self):
-        written = []
-        connection = SimpleNamespace(next_message_id={bridge_module.remotexpc.ROOT_CHANNEL: 7},
-                                     writer=SimpleNamespace(write=written.append, drain=AsyncMock()))
-        waypoints = [{"latitude": 1.0, "longitude": 2.0}] * 600
-        await bridge_module.remotexpc.RemoteXPCConnection.send_request(connection, {"waypoints": waypoints})
-        self.assertGreater(len(written), 1)
-        expected = bridge_module.remotexpc.create_xpc_wrapper({"waypoints": waypoints}, message_id=7, wanting_reply=False)
-        # 9-byte HTTP/2 frame headers carry at most 16 KB each and rejoin to the original message.
-        self.assertTrue(all(len(raw) - 9 <= 16384 for raw in written))
-        self.assertEqual(b"".join(raw[9:] for raw in written), expected)
-        self.assertEqual(connection.next_message_id[bridge_module.remotexpc.ROOT_CHANNEL], 8)
 
     async def test_enabling_wifi_preserves_same_phone_usb_stream(self):
         bridge, session, _ = self.connected_bridge(refresh_interval=0.005)
