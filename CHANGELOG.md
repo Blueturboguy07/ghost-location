@@ -21,6 +21,12 @@
 - Fix: Set location and Update location were disabled whenever the phone was connected over Wi-Fi.
 - Route time estimates include stops and waits.
 
+## 0.1.14
+
+- "Set location" now works over Wi-Fi.
+- After a route ends, you can set a new location, clear the route or plan a new one.
+- Windows: an Android phone on USB now shows when the Android tools do not name its USB port.
+
 ## 0.1.13
 
 - Newer iPhones work: an iPhone that Apple's developer disk image does not list yet (seen on iOS 27.2.1 as "KeyError: 'ApBoardID'") now gets the Cryptex1 developer image, so Ghost can set its location.

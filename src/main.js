@@ -293,7 +293,7 @@ function notify(message, error = false) {
 function acceptState(next) {
   if (!next?.devices) return;
   state = { ...state, ...next };
-  if (state.route && state.route.kind !== 'wander') locationMode = 'route';
+  if (state.route && state.route.kind !== 'wander' && state.session && state.route.status !== 'completed') locationMode = 'route';
   if (!state.devices.some((device) => device.id === selectedDeviceId)) selectedDeviceId = state.devices.find((device) => device.id === state.session?.deviceId)?.id || state.devices[0]?.id || state.session?.deviceId || null;
   setupHost = state.preferences.hostPlatform || setupHost || detectedHost;
   setupPlatform = state.preferences.phonePlatform || state.devices.find((device) => device.id === selectedDeviceId)?.platform || setupPlatform;
@@ -460,8 +460,9 @@ function renderTravel(route, active, busy) {
   return profile;
 }
 function renderRoute() {
-  const route = state.route?.kind === 'wander' ? null : state.route, active = Boolean(route && state.session), inRoute = locationMode === 'route';
+  const route = state.route?.kind === 'wander' ? null : state.route, active = Boolean(route && state.session && route.status !== 'completed'), inRoute = locationMode === 'route';
   const wander = state.route?.kind === 'wander' && state.session ? state.route : null;
+  const sameCompleted = Boolean(route?.status === 'completed' && (!routePlan || routePlan.id === route.id));
   const busy = pending || state.busy;
   const panel = $('.control-panel'), wasActive = panel.classList.contains('route-active');
   panel.classList.toggle('route-active', active);
@@ -480,29 +481,31 @@ function renderRoute() {
   $('#add-route-stop').disabled = !selectedPlace || active || busy || routeStops.length >= 12;
   $('#plan-route').disabled = routeStops.length < 2 || active || busy;
   $('#plan-route').textContent = walking ? 'Plan walking route' : 'Plan road route';
-  $('#clear-route').disabled = !routeStops.length || active || busy;
+  $('#clear-route').disabled = (!routeStops.length && !route) || active || busy;
   $('#route-provider').textContent = walking ? 'Stops are sent to the FOSSGIS OSRM foot router when you plan. Paths by OpenStreetMap. Internet required.' : 'Stops are sent to OSRM when you plan. Roads by OpenStreetMap. Internet required.';
   setContent('#route-stops', routeStops.map((stop, i) => `<li><span class="route-stop-number">${i + 1}</span><div><strong>${esc(stop.label)}</strong><small>${i === 0 ? 'Start' : i === routeStops.length - 1 ? 'Destination' : 'Via'}</small></div><button class="icon-button" data-remove-stop="${i}" aria-label="Remove stop ${i + 1}" ${active || busy ? 'disabled' : ''}>${icon('x')}</button></li>`).join(''));
   document.querySelectorAll('[data-remove-stop]').forEach(button => { button.onclick = () => {
     routeStops.splice(Number(button.dataset.removeStop), 1); routePlan = null; drawRoute(); renderRoute(); paintIcons();
   }; });
   $('#route-summary').hidden = !routePlan;
+  // A new plan after a finished route starts at zero: the finished route's progress is not its progress.
+  const progress = active || sameCompleted ? route : null;
   if (routePlan) {
     const estimate = routeEstimate(routePlan, profile);
     const stops = Object.entries(estimate.counts).map(([kind, count]) => `${count} ${STOP_NAMES[kind][count === 1 ? 0 : 1]}`).join(' · ') || 'no planned stops';
     const speed = active && route.status === 'running' ? `${Math.round(route.speedMph ?? 0)} mph now · set ${route.targetMph ?? profile.speedMph}` : `${profile.speedMph} mph`;
-    const steady = !active && detaching();
-    const timing = steady ? `About ${routeTime(routePlan.distanceMeters / (profile.speedMph * 0.44704))} at a steady speed` : route?.status === 'completed' ? 'Arrived at destination' : route?.phase === 'wandering' ? 'Arrived · meandering at the destination' : active ? `${routeTime(route.remainingSeconds ?? 0)} remaining` : `About ${routeTime(estimate.seconds)}${estimate.seconds > routePlan.distanceMeters / (profile.speedMph * 0.44704) + 1 ? ' including stops and waits' : ''}`;
-    setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>${MODE_NAMES[profile.mode]} · ${speed} · ${profile.natural && !steady ? stops : 'constant speed'}</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${route?.traveledMeters || 0}"></progress><p>${timing}</p>`);
+    const steady = !active && !sameCompleted && detaching();
+    const timing = steady ? `About ${routeTime(routePlan.distanceMeters / (profile.speedMph * 0.44704))} at a steady speed` : sameCompleted ? 'Arrived at destination' : active && route.phase === 'wandering' ? 'Arrived · meandering at the destination' : active ? `${routeTime(route.remainingSeconds ?? 0)} remaining` : `About ${routeTime(estimate.seconds)}${estimate.seconds > routePlan.distanceMeters / (profile.speedMph * 0.44704) + 1 ? ' including stops and waits' : ''}`;
+    setContent('#route-summary', `<div><strong>${(routePlan.distanceMeters / 1609.344).toFixed(2)} miles</strong><span>${MODE_NAMES[profile.mode]} · ${speed} · ${profile.natural && !steady ? stops : 'constant speed'}</span></div><progress aria-label="Route progress" max="${routePlan.distanceMeters}" value="${progress?.traveledMeters || 0}"></progress><p>${timing}</p>`);
   }
   const device = state.devices.find(d => d.id === selectedDeviceId);
   const otherSession = state.session && state.session.deviceId !== selectedDeviceId;
   const running = route?.status === 'running', paused = route?.status === 'paused';
   const noun = { drive: 'drive', walk: 'walk', bus: 'bus ride' }[profile.mode];
-  $('#route-play').disabled = busy || (active ? !running && (!paused || !device || otherSession || !['ready', 'setup-required'].includes(device.state)) : !routePlan || device?.state !== 'ready' || Boolean(otherSession));
-  $('#route-play').textContent = busy ? 'Working…' : running ? 'Pause route' : paused ? `Resume route · ${route.targetMph ?? profile.speedMph} mph` : route?.status === 'completed' ? 'Route completed' : detaching() ? `Play on iPhone · ${profile.speedMph} mph` : `Start ${noun} · ${profile.speedMph} mph`;
-  $('#route-hint').textContent = active ? route.message : otherSession ? 'Restore the current session before switching phones.' : !routePlan ? 'Add a start and destination, then plan the route.' : !device ? 'Connect a phone to start. The route is ready.' : detaching() ? 'Ghost sends the whole route to the iPhone. After that you can unplug it or quit Ghost.' : `Start moves your phone to the first stop, then ${walking ? 'walks the path' : 'follows the road'}.`;
-  const dot = inRoute ? route?.point : wander?.point;
+  $('#route-play').disabled = busy || sameCompleted || (active ? !running && (!paused || !device || otherSession || !['ready', 'setup-required'].includes(device.state)) : !routePlan || device?.state !== 'ready' || Boolean(otherSession));
+  $('#route-play').textContent = busy ? 'Working…' : running ? 'Pause route' : paused ? `Resume route · ${route.targetMph ?? profile.speedMph} mph` : sameCompleted ? 'Route completed' : detaching() ? `Play on iPhone · ${profile.speedMph} mph` : `Start ${noun} · ${profile.speedMph} mph`;
+  $('#route-hint').textContent = active || sameCompleted ? route.message : otherSession ? 'Restore the current session before switching phones.' : !routePlan ? 'Add a start and destination, then plan the route.' : !device ? 'Connect a phone to start. The route is ready.' : detaching() ? 'Ghost sends the whole route to the iPhone. After that you can unplug it or quit Ghost.' : `Start moves your phone to the first stop, then ${walking ? 'walks the path' : 'follows the road'}.`;
+  const dot = inRoute ? progress?.point : wander?.point;
   if (dot) {
     const point = [dot.latitude, dot.longitude];
     if (!routeDot) routeDot = L.circleMarker(point, { radius: 9, color: 'white', weight: 3, fillColor: '#087bff', fillOpacity: 1, className: 'route-location-dot', interactive: false }).addTo(map);
@@ -747,7 +750,11 @@ $('#add-route-stop').onclick = () => {
   if (!selectedPlace || routeStops.length >= 12) return;
   routeStops.push({ ...selectedPlace }); routePlan = null; drawRoute(); renderRoute(); paintIcons();
 };
-$('#clear-route').onclick = () => { routeStops = []; routePlan = null; drawRoute(); renderRoute(); paintIcons(); };
+$('#clear-route').onclick = async () => {
+  routeStops = []; routePlan = null;
+  await runOperation(() => api.clearRoute());
+  drawRoute(); render();
+};
 $('#plan-route').onclick = async () => {
   const planned = await runOperation(() => api.planRoute({ stops: routeStops, mode: travel.mode }));
   if (planned) { routePlan = planned; drawRoute(); fitRoute(); renderRoute(); paintIcons(); }

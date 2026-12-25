@@ -362,7 +362,7 @@ export class Controller extends EventEmitter {
   async playRouteOnPhone({ deviceId, routeId, profile: input } = {}) {
     const route = this.plannedRoute;
     if (!route || route.id !== routeId) throw new Error('Plan the route before starting.');
-    if (this.routeLocked()) throw new Error('Restore real location before starting another route.');
+    if (this.routeInProgress()) throw new Error('Restore real location before starting another route.');
     const profile = motionProfile(input);
     if (routingProfile(profile.mode) !== routingProfile(route.mode || 'drive')) throw new Error(`Plan the route again for ${profile.mode === 'walk' ? 'walking' : 'roads'}.`);
     const speedMps = profile.speedMph * MPS_PER_MPH;
@@ -497,13 +497,21 @@ export class Controller extends EventEmitter {
   }
   async resume() { this.suspended = false; return this.scanDevices(); }
   getRoute() { return this.plannedRoute ? structuredClone(this.plannedRoute) : null; }
-  // A meander around a fixed pin can be replaced freely; a real route must be restored first.
-  routeLocked() { return Boolean(this.state.route && this.state.session && this.state.route.kind !== 'wander'); }
+  // A finished route holds the phone at its last point, and a meander around a fixed pin can be
+  // replaced freely. Only a real route in progress must be restored first.
+  routeInProgress() { return Boolean(this.state.route && this.state.session && this.state.route.kind !== 'wander' && this.state.route.status !== 'completed'); }
+  clearRoute() {
+    if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
+    this.plannedRoute = null; this.routePath = null;
+    if (this.state.route?.kind !== 'wander') this.state.route = null;
+    this.notify();
+    return this.snapshot();
+  }
   async planRoute(input) {
     const stops = Array.isArray(input) ? input : input?.stops, mode = Array.isArray(input) ? undefined : input?.mode;
-    if (this.state.busy || this.routeLocked()) throw new Error('Finish the current operation and restore real location before changing the route.');
+    if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
     const route = await this.router.plan(stops, { mode });
-    if (this.state.busy || this.routeLocked()) throw new Error('Finish the current operation and restore real location before changing the route.');
+    if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
     this.plannedRoute = route;
     this.routePath = measurePath(route.coordinates);
     return this.getRoute();
@@ -523,7 +531,7 @@ export class Controller extends EventEmitter {
   async startRoute({ deviceId, routeId, profile: input } = {}) {
     const route = this.plannedRoute;
     if (!route || route.id !== routeId) throw new Error('Plan the route before starting.');
-    if (this.routeLocked()) throw new Error('Restore real location before starting another route.');
+    if (this.routeInProgress()) throw new Error('Restore real location before starting another route.');
     const profile = motionProfile(input);
     if (routingProfile(profile.mode) !== routingProfile(route.mode || 'drive')) throw new Error(`Plan the route again for ${profile.mode === 'walk' ? 'walking' : 'roads'}.`);
     const motion = new Motion({ path: this.routePath, profile, features: route.features, seed: route.id });
@@ -534,7 +542,7 @@ export class Controller extends EventEmitter {
   async startWander(input = {}) {
     const point = place(input), radiusFeet = input.radiusFeet;
     if (typeof radiusFeet !== 'number' || !Number.isFinite(radiusFeet) || radiusFeet < 1 || radiusFeet > 2000) throw new Error('Meander radius must be between 1 and 2000 feet.');
-    if (this.routeLocked()) throw new Error('Restore real location before meandering somewhere else.');
+    if (this.routeInProgress()) throw new Error('Restore real location before meandering somewhere else.');
     this.motion = new WanderMotion({ center: point, radiusFeet });
     const routeState = { id: randomUUID(), kind: 'wander', mode: 'wander', profile: this.motion.profile, speedMph: 0, radiusFeet, center: point, distanceMeters: 0, traveledMeters: 0, remainingSeconds: 0, phase: 'wandering' };
     return this.beginMotion({ deviceId: input.deviceId, ...point }, routeState);

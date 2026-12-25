@@ -109,6 +109,7 @@ async function boot() {
     applyLocation: value => controller.applyLocation(value),
     stopLocation: () => controller.stopLocation(),
     getRoute: () => controller.getRoute(),
+    clearRoute: () => controller.clearRoute(),
     planRoute: value => controller.planRoute(value),
     startRoute: value => controller.startRoute(value),
     pauseRoute: () => controller.pauseRoute(),
