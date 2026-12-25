@@ -69,7 +69,7 @@ export class MacBrowser {
       await this.send('Browser.grantPermissions', { permissions: ['geolocation'] });
       await this.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
       const { targetInfos = [] } = await this.send('Target.getTargets');
-      await this.send('Target.createTarget', { url: START_URL });
+      await this.send('Target.createTarget', { url: `${START_URL}/@${point.latitude},${point.longitude},14z` });
       for (const target of targetInfos) if (target.type === 'page' && target.url === 'about:blank') await this.send('Target.closeTarget', { targetId: target.targetId });
     } catch (error) { await this.close(); throw error; }
   }
