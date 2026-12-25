@@ -77,8 +77,16 @@
         "zip"
       ],
       "category": "public.app-category.developer-tools",
+      "icon": "build/mac-icon/Icon.icns",
+      "extraResources": [
+        {
+          "from": "build/mac-icon/Assets.car",
+          "to": "Assets.car"
+        }
+      ],
       "identity": null,
       "extendInfo": {
+        "CFBundleIconName": "Icon",
         "NSLocalNetworkUsageDescription": "Ghost connects to your trusted phone on the same Wi-Fi network to simulate locations.",
         "NSBonjourServices": [
           "_apple-mobdev2._tcp",
