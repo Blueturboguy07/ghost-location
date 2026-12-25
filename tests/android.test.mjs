@@ -8,7 +8,7 @@ import {Controller} from '../backend/controller.mjs';
 import {defaults} from '../backend/store.mjs';
 
 const phone = {id: 'android:USB123', serial: 'USB123', platform: 'android'};
-function rig({devices = 'USB123 device usb:1-2 product:test model:Pixel_8 transport_id:1', override, installed = true, permitted = true, stopExitCode = 0} = {}) {
+function rig({devices = 'USB123 device usb:1-2 product:test model:Pixel_8 transport_id:1', platform, override, installed = true, permitted = true, stopExitCode = 0} = {}) {
   const calls = [];
   let running = false, trackerRunning = false, latitude = 0, longitude = 0;
   const runner = async (file, args) => {
@@ -46,7 +46,7 @@ function rig({devices = 'USB123 device usb:1-2 product:test model:Pixel_8 transp
     else if (!command.includes('pm grant') && !command.includes('appops set')) throw new Error(`Unexpected command: ${command}`);
     return {stdout, stderr: '', code: 0};
   };
-  return {adapter: new AndroidAdapter({runner}), calls};
+  return {adapter: new AndroidAdapter({runner, platform}), calls};
 }
 
 test('transport parsing excludes emulator, IPv4, IPv6 and ADB Wi-Fi names', () => {
@@ -55,8 +55,17 @@ test('transport parsing excludes emulator, IPv4, IPv6 and ADB Wi-Fi names', () =
 });
 
 test('USB path evidence is required even for a normal-looking serial', async () => {
-  const {adapter} = rig({devices: 'USB123 device model:Pixel\nLOOKS_USB device model:Remote', override: args => args.includes('get-devpath') ? {stdout: args[1] === 'USB123' ? 'usb:123\n' : 'unknown\n'} : null});
+  const {adapter} = rig({platform: 'darwin', devices: 'USB123 device model:Pixel\nLOOKS_USB device model:Remote', override: args => args.includes('get-devpath') ? {stdout: args[1] === 'USB123' ? 'usb:123\n' : 'unknown\n'} : null});
   assert.deepEqual((await adapter.list()).map(device => device.serial), ['USB123']);
+});
+
+test('Windows adb names no USB path: USB phones show, network phones and emulators do not', async () => {
+  const devices = ['PHONE1 device model:Pixel_8', 'PHONE2 unauthorized', 'emulator-5554 device', '192.168.1.4:5555 device',
+    'localhost:5555 device', '[fe80::1]:5555 device', 'adb-R5CT-abc._adb-tls-connect._tcp device'].join('\n');
+  const override = args => !args.includes('get-devpath') ? null
+    : args[1] === 'PHONE2' ? {stderr: 'error: device unauthorized.', code: 1} : {stdout: 'unknown\n'};
+  const {adapter} = rig({platform: 'win32', devices, override});
+  assert.deepEqual((await adapter.list()).map(device => device.serial), ['PHONE1', 'PHONE2']);
 });
 
 test('unauthorized USB phones are visible without permission or package reads', async () => {
