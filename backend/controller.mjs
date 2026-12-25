@@ -431,10 +431,18 @@ export class Controller extends EventEmitter {
   }
   async resume() { this.suspended = false; return this.scanDevices(); }
   getRoute() { return this.plannedRoute ? structuredClone(this.plannedRoute) : null; }
+  // A finished route holds the phone at its last point; it must not block the next location or route.
+  routeInProgress() { return Boolean(this.state.route && this.state.session && this.state.route.status !== 'completed'); }
+  clearRoute() {
+    if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
+    this.plannedRoute = null; this.routePath = null; this.state.route = null;
+    this.notify();
+    return this.snapshot();
+  }
   async planRoute(waypoints) {
-    if (this.state.busy || (this.state.route && this.state.session)) throw new Error('Finish the current operation and restore real location before changing the route.');
+    if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
     const route = await this.router.plan(waypoints);
-    if (this.state.busy || (this.state.route && this.state.session)) throw new Error('Finish the current operation and restore real location before changing the route.');
+    if (this.state.busy || this.routeInProgress()) throw new Error('Finish the current operation and restore real location before changing the route.');
     this.plannedRoute = route;
     this.routePath = measurePath(route.coordinates);
     return this.getRoute();
@@ -442,7 +450,7 @@ export class Controller extends EventEmitter {
   async startRoute({ deviceId, routeId } = {}) {
     const route = this.plannedRoute;
     if (!route || route.id !== routeId) throw new Error('Plan the route before starting.');
-    if (this.state.route && this.state.session) throw new Error('Restore real location before starting another route.');
+    if (this.routeInProgress()) throw new Error('Restore real location before starting another route.');
     await this.applyLocation({ deviceId, ...pointAlong(this.routePath, 0), label: `Route to ${route.waypoints.at(-1).label}` }, route);
     if (this.closing || this.suspended || this.state.session?.status !== 'active' || this.state.route?.status !== 'starting') return this.snapshot();
     this.state.route.status = 'running';
