@@ -92,6 +92,7 @@ class FakeTunnel:
 
 class FakeLockdown:
     all_values = {"DeviceName": "Stress fake iPhone"}
+    udid = SERIAL
     product_type = "iPhoneFake"
     product_version = "26.0"
     paired = True
@@ -114,7 +115,7 @@ async def fake_lockdown(serial, autopair=False):
     return FakeLockdown()
 async def fake_list_devices():
     return [SimpleNamespace(serial=SERIAL, connection_type="USB")]
-async def fake_prepare(self, serial):
+async def fake_prepare(self, serial, mount=True):
     assert serial == SERIAL
     return {"ready": True}
 

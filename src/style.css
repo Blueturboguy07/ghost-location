@@ -188,7 +188,7 @@ a { color: inherit; }
 .panel-heading p { margin: 8px 0 0; color: var(--secondary); font-size: 14px; line-height: 1.45; }
 section { min-width: 0; }
 .device-section, .destination-section, .saved-section { padding-top: 20px; border-top: 1px solid var(--line); }
-.destination-section, .saved-section { margin-top: 23px; }
+.destination-section, .saved-section, .mac-section { margin-top: 23px; }
 .section-heading { min-height: 28px; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
 .section-heading h2 { margin: 0; color: var(--text); font-size: 14px; line-height: 1.3; font-weight: 650; letter-spacing: -0.1px; }
 .count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 4px; border-radius: 999px; color: var(--secondary); background: var(--fill); font-size: 11px; }
@@ -257,6 +257,7 @@ section { min-width: 0; }
 .saved-place:hover .saved-place-actions, .saved-place:focus-within .saved-place-actions { opacity: 1; }
 .saved-place-actions .icon-button { width: 28px; height: 28px; background: transparent; }
 .show-saved .device-section, .show-saved .destination-section { display: none; }
+.route-active:not(.show-saved) .mac-section { display: none; }
 .show-saved .saved-section { margin-top: 0; padding-top: 0; border-top: 0; }
 
 .map-topbar { position: absolute; z-index: 600; top: 18px; left: 394px; right: 18px; display: flex; justify-content: center; align-items: flex-start; gap: 10px; pointer-events: none; }

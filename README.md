@@ -5,7 +5,7 @@ place, drop a pin, or enter coordinates, then explicitly apply it to your select
 phone. Windows and macOS share one interface and use the appropriate iPhone or
 Android adapter.
 
-Current version: **0.1.8**. See [CHANGELOG.md](CHANGELOG.md) for the onboarding,
+Current version: **0.1.10**. See [CHANGELOG.md](CHANGELOG.md) for the onboarding,
 interface, Android cleanup, Windows packaging, recovery-record, and reconnection changes.
 
 ![Ghost following an example road route in Chicago](docs/images/ghost-route.png)
@@ -25,6 +25,7 @@ The downloads include the phone runtimes. No programming tools or Ghost account 
 - Drive, walk or bus routes through up to 12 stops, any mph, natural acceleration, corners and stops at real intersections, one-second updates, Pause and Resume.
 - Waits at the start or via stops, and meandering within an n-foot radius while waiting, at the destination, or around a fixed pin.
 - iPhone **unplugged mode**: the phone keeps a pin, or drives a whole route by itself, after you unplug or quit Ghost.
+- **This Mac**: a separate Chrome, Edge or Brave window where websites see the selected pin. Other Mac apps keep the real location.
 - Light and dark appearance, following the system or set in Settings.
 - Interactive map, manual place search, draggable pin, and latitude/longitude input.
 - First-run Mac/Windows and iPhone/Android survey with a checklist tailored to all four USB configurations.

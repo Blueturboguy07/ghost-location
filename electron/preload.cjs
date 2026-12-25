@@ -24,6 +24,8 @@ contextBridge.exposeInMainWorld('ghost', Object.freeze({
   startWander: value => invoke('startWander', value),
   pinLocation: value => invoke('pinLocation', value),
   playRouteOnPhone: value => invoke('playRouteOnPhone', value),
+  setMacBrowser: value => invoke('setMacBrowser', value),
+  closeMacBrowser: () => invoke('closeMacBrowser'),
   searchPlaces: query => invoke('searchPlaces', query),
   savePlace: place => invoke('savePlace', place),
   deletePlace: id => invoke('deletePlace', id),

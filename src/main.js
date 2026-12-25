@@ -207,6 +207,7 @@ $('#app').innerHTML = `
           </div>
           <div id="fixed-actions"><label id="pin-detach-row" class="check-row detach-row"><input id="pin-detach" type="checkbox" /><span><strong>Keep after unplugging</strong><small>The iPhone holds this pin by itself until you restore it. To restore, connect it again.</small></span></label><div class="pin-wander"><label class="check-row"><input id="pin-wander" type="checkbox" /><span><strong>Meander around the pin</strong><small>Ambles to random spots inside the radius and pauses now and then, like someone waiting around.</small></span></label>${unitField('pin-wander-radius', 'Radius', 'ft', 'min="1" max="2000" step="5"', 'id="pin-wander-radius-field"')}</div><button id="apply-button" class="primary-button" disabled><span>Set location</span>${icon('arrow-up-right')}</button><p id="apply-hint" class="action-hint">Connect a phone to get started.</p></div><button id="restore-button" class="restore-button" disabled>${icon('rotate-ccw')} Restore real location</button>
         </section>
+        <section id="mac-section" class="device-section mac-section" aria-labelledby="mac-label" hidden><div class="section-heading"><h2 id="mac-label">This Mac</h2></div><p id="mac-status" class="settings-note" role="status"></p><div class="button-row"><button id="mac-open" class="secondary-button">Open browser here</button><button id="mac-close" class="text-button" hidden>Close browser</button></div></section>
         <section class="saved-section" aria-labelledby="saved-label"><div class="section-heading"><h2 id="saved-label">Saved places <span id="saved-count" class="count">0</span></h2><button id="view-saved-button" class="text-button">View all ${icon('arrow-right')}</button></div><div id="saved-list"></div></section>
       </div>
     </aside>
@@ -259,7 +260,7 @@ $('#app').innerHTML = `
     <div class="settings-group"><h3>Appearance</h3><div class="travel-modes theme-modes" role="group" aria-label="Appearance">${Object.entries(THEME_NAMES).map(([theme, name]) => `<button data-theme-choice="${theme}" aria-pressed="false">${name}</button>`).join('')}</div><p class="settings-note">System follows your computer's light or dark setting.</p></div>
     <div class="settings-group"><h3>Location sessions</h3><label class="setting-row"><span><strong>Restore on quit</strong><small>Ghost tries to stop location simulation before it closes. Keep the phone connected.</small></span><input id="restore-preference" type="checkbox" class="switch" /></label></div>
     <div class="settings-group"><h3>Device tools</h3><div id="runtime-status"></div><button id="install-runtime" class="secondary-button">${icon('download')} Prepare device tools</button><p class="settings-note">First-time preparation may need an internet connection.</p></div>
-    <form id="provider-form" class="settings-group"><h3>Place search</h3><label class="field-label" for="provider-url">Photon-compatible endpoint</label><input id="provider-url" class="text-input" type="url" required placeholder="https://photon.komoot.io/api/" /><p class="settings-note">Search runs only when you submit. Map tiles come from OpenStreetMap.</p><div class="button-row"><button type="submit" class="secondary-button compact">Save endpoint</button><button id="reset-provider" type="button" class="text-button">Reset</button></div></form><div class="settings-footer">Ghost 0.1.9 · Free and open source</div>
+    <form id="provider-form" class="settings-group"><h3>Place search</h3><label class="field-label" for="provider-url">Photon-compatible endpoint</label><input id="provider-url" class="text-input" type="url" required placeholder="https://photon.komoot.io/api/" /><p class="settings-note">Search runs only when you submit. Map tiles come from OpenStreetMap.</p><div class="button-row"><button type="submit" class="secondary-button compact">Save endpoint</button><button id="reset-provider" type="button" class="text-button">Reset</button></div></form><div class="settings-footer">Ghost 0.1.10 · Free and open source</div>
   </dialog>
 
   <dialog id="save-dialog" class="small-dialog" aria-labelledby="save-title"><div class="sheet-heading"><div><span class="eyebrow">Saved place</span><h2 id="save-title">Save this place</h2></div><button class="icon-button" data-close="save-dialog" aria-label="Close save place">${icon('x')}</button></div><form id="save-form"><label class="field-label" for="place-name">Name</label><input id="place-name" class="text-input" maxlength="120" required placeholder="Place name" /><input id="place-id" type="hidden" /><p id="save-coordinates" class="settings-note"></p><button class="primary-button" type="submit"><span>Save place</span>${icon('bookmark')}</button></form></dialog>
@@ -344,6 +345,7 @@ function selectPlace(place, fly = true) {
   renderDestination();
   renderActions();
   renderRoute();
+  renderMac();
   paintIcons();
 }
 
@@ -641,7 +643,17 @@ async function switchToWifi() {
   if (result && $('#wifi-dialog').open) $('#wifi-dialog').close();
 }
 
-function render() { renderConnections(); renderView(); renderDevices(); renderDestination(); renderActions(); renderRoute(); renderSaved(); renderSession(); renderRuntime(); renderSetup(); if ($('#onboarding-dialog').open) renderOnboarding(); paintIcons(); }
+function renderMac() {
+  const mac = state.macBrowser;
+  $('#mac-section').hidden = !mac?.supported;
+  $('#mac-status').textContent = mac?.open ? `Websites in the ${mac.browser} window see ${mac.place.label}. Other Mac apps keep your real location.` : 'Opens a separate browser window where websites see the selected pin. No phone needed. Other Mac apps keep your real location.';
+  $('#mac-open').textContent = mac?.open ? 'Move browser here' : 'Open browser here';
+  $('#mac-open').disabled = pending || !selectedPlace;
+  $('#mac-close').hidden = !mac?.open;
+  $('#mac-close').disabled = pending;
+}
+
+function render() { renderMac(); renderConnections(); renderView(); renderDevices(); renderDestination(); renderActions(); renderRoute(); renderSaved(); renderSession(); renderRuntime(); renderSetup(); if ($('#onboarding-dialog').open) renderOnboarding(); paintIcons(); }
 
 function openOnboarding() {
   surveyHost = state.preferences.hostPlatform || detectedHost;
@@ -741,6 +753,8 @@ $('#plan-route').onclick = async () => {
 };
 $('#route-play').onclick = () => runOperation(() => state.route?.status === 'running' ? api.pauseRoute() : state.route?.status === 'paused' ? api.resumeRoute() : (detaching() ? api.playRouteOnPhone : api.startRoute)({ deviceId: selectedDeviceId, routeId: routePlan?.id, profile: travelProfile() }));
 $('#restore-button').onclick = () => runOperation(() => api.stopLocation(), 'Restore command accepted. Phone apps may need a moment to refresh.', 'restore');
+$('#mac-open').onclick = () => { if (selectedPlace) runOperation(() => api.setMacBrowser(selectedPlace), 'Browser location set. Reload a page that was already open.'); };
+$('#mac-close').onclick = () => runOperation(() => api.closeMacBrowser());
 $('#toast-close').onclick = () => { $('#toast').hidden = true; clearTimeout(toastTimer); };
 $('#install-runtime').onclick = () => runOperation(() => api.installRuntime(), 'Device tools checked.');
 document.querySelectorAll('[data-theme-choice]').forEach(button => { button.onclick = () => {

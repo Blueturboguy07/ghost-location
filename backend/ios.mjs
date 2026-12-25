@@ -182,9 +182,9 @@ export class IosAdapter {
   }
   async prepareWifi(device) {
     await this.enableWifi(device);
-    const devices = await this.request('discover', {connection: 'wifi'}, 15000);
-    const wireless = devices.find(item => item.id === device.id && item.connection === 'wifi' && item.state === 'ready');
-    if (!wireless) throw new Error('Your iPhone is not reachable on Wi-Fi yet. Keep it unlocked on the same network, then try again.');
+    // Checks identity and the tunnel, and says exactly why Wi-Fi is not usable.
+    const wireless = await this.request('verify-wifi', {udid: device.serial, connection: 'wifi'}, 45000);
+    if (wireless?.id !== device.id || wireless.connection !== 'wifi' || wireless.state !== 'ready') throw new Error('Your iPhone is not reachable on Wi-Fi yet. Keep it unlocked on the same network, then try again.');
     return wireless;
   }
   async enableWifi(device) {

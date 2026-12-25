@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.10
+
+- Fix: Wi-Fi pairing could stop working after the computer's hostname changed. The identity the phone paired with is now stored in its pairing record.
+- Switch to Wi-Fi checks both the phone's identity and its tunnel before leaving USB, and explains the problem: the phone is not on this Wi-Fi, its pairing was refused, or it was not found.
+- Wi-Fi reconnects try the phone's last working address before searching again. The Mac app declares the RemotePairing Bonjour service.
+- This Mac: open a separate Chrome, Edge or Brave window where websites see the selected pin. macOS does not let third-party apps change the system location, so other Mac apps are unaffected.
+
 ## 0.1.9
 
 - iPhone unplugged mode. **Keep after unplugging** hands a fixed pin to the phone's own CoreDevice location simulation, so it stays after you unplug or quit Ghost, until you restore it. **Play on the iPhone so you can unplug** sends a planned route that the phone plays by itself at a steady speed.

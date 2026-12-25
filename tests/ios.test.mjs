@@ -396,9 +396,9 @@ test('Wi-Fi handoff preflight bypasses the USB cache and requires the same ready
     await new Promise(setImmediate);
     assert.equal(h.requests[0].method, 'enable-wifi'); assert.equal(h.requests[0].params.connection || 'usb', 'usb');
     h.reply(h.requests[0], {enabled: true}); await new Promise(setImmediate);
-    assert.equal(h.requests[1].method, 'discover'); assert.equal(h.requests[1].params.connection, 'wifi');
+    assert.equal(h.requests[1].method, 'verify-wifi'); assert.deepEqual(h.requests[1].params, {udid: device.serial, connection: 'wifi'});
     const wireless = {...device, id: matching ? device.id : 'ios:other', connection: 'wifi', state: 'ready'};
-    h.reply(h.requests[1], [wireless]);
+    h.reply(h.requests[1], wireless);
     if (matching) assert.deepEqual(await outcome, wireless); else await outcome;
     assert.equal(h.adapter.connection, 'usb'); h.child.kill();
   }

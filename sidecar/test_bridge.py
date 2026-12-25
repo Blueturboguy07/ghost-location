@@ -1,6 +1,9 @@
 """Protocol behavior tests; all USB and location calls are replaced, no phone access."""
 import asyncio
 from contextlib import AsyncExitStack
+from pathlib import Path
+import plistlib
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -9,6 +12,14 @@ import ios_bridge as bridge_module
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        bridge_module.KNOWN_LOCKDOWN.clear()
+        bridge_module.KNOWN_TUNNEL.clear()
+        # Tests must never rewrite this computer's real pairing records.
+        remember = patch.object(bridge_module, "remember_host_identity")
+        self.remember = remember.start()
+        self.addCleanup(remember.stop)
+
     async def wait_until(self, predicate):
         # Windows timers can have a 15 ms granularity. Assert completion, not
         # how many 5 ms sleeps a loaded CI host happens to fit into 40 ms.
@@ -346,6 +357,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             create.assert_awaited_once_with(lockdown)
             pairing.connect.assert_awaited_once_with(autopair=True)
             pairing.close.assert_awaited_once()
+            self.remember.assert_called_once_with("00008030-0000000000000001", pairing.identifier)
 
     async def test_wifi_tunnel_requires_remote_pairing_record(self):
         with patch.object(bridge_module, "iter_remote_paired_identifiers", return_value=iter(["other-phone"])), \
@@ -517,6 +529,61 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             result = await bridge.dispatch("discover", {"connection": "wifi"})
         self.assertEqual(len(result), 1)
         self.assertEqual(lockdown.__aexit__.await_count, 2)
+
+    async def test_wifi_reports_a_phone_that_answers_only_over_its_cable(self):
+        usb_only = SimpleNamespace(port=49152, addresses=[SimpleNamespace(full_ip="169.254.92.184")])
+        with self.assertRaisesRegex(bridge_module.WifiError, "only through the cable") as caught:
+            await bridge_module.browse_wifi(AsyncMock(return_value=[usb_only]), rounds=2, timeout=0)
+        self.assertEqual(bridge_module.explain(caught.exception), bridge_module.CABLE_ONLY)
+        self.assertEqual(await bridge_module.browse_wifi(AsyncMock(return_value=[]), rounds=2, timeout=0), {})
+
+    async def test_wifi_tunnel_separates_rejected_pairing_from_unreachable_and_remembers_address(self):
+        udid = "00008030-0000000000000001"
+        lan = SimpleNamespace(port=49152, addresses=[SimpleNamespace(full_ip="192.168.4.37")])
+        service = SimpleNamespace(connect=AsyncMock(), close=AsyncMock())
+        with patch.object(bridge_module, "iter_remote_paired_identifiers", side_effect=lambda: iter([udid])), \
+                patch.object(bridge_module, "browse_remotepairing", AsyncMock(return_value=[lan])) as browse, \
+                patch.object(bridge_module, "RemotePairingTunnelService", return_value=service):
+            for error, message in ((bridge_module.ConnectionTerminatedError(), "saved pairing"), (OSError(), "not found")):
+                service.connect.side_effect = error
+                with self.assertRaisesRegex(bridge_module.WifiError, message):
+                    await bridge_module.wifi_tunnel_service(udid)
+            self.assertEqual(service.close.await_count, 2)
+            service.connect.side_effect = None
+            await bridge_module.wifi_tunnel_service(udid)
+            browses = browse.await_count
+            await bridge_module.wifi_tunnel_service(udid)
+            self.assertEqual(browse.await_count, browses)
+            # A stale address falls back to browsing.
+            service.connect.side_effect = [OSError(), None]
+            await bridge_module.wifi_tunnel_service(udid)
+            self.assertEqual(browse.await_count, browses + 1)
+
+    async def test_wifi_verification_checks_identity_and_tunnel_without_touching_usb_stream(self):
+        bridge, session, _ = self.connected_bridge()
+        lockdown, tunnel = AsyncMock(), AsyncMock()
+        lockdown.__aenter__.return_value = lockdown
+        bridge.describe = AsyncMock(return_value={"id": "ios:phone", "connection": "wifi", "state": "ready"})
+        with patch.object(bridge_module, "connection_lockdown", AsyncMock(return_value=lockdown)), \
+                patch.object(bridge_module, "wifi_tunnel_service", AsyncMock(return_value=tunnel)):
+            async with bridge.lock:  # A location refresh must not be held up by this check.
+                result = await asyncio.wait_for(bridge.dispatch("verify-wifi", {"udid": "phone", "connection": "wifi"}), 1)
+        self.assertEqual(result["state"], "ready")
+        tunnel.close.assert_awaited_once()
+        self.assertIs(bridge.session, session)
+
+
+class HostIdentityTests(unittest.TestCase):
+    def test_pairing_identity_survives_a_hostname_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            path = home / f"{bridge_module.get_remote_pairing_record_filename('phone')}.plist"
+            with patch.object(bridge_module, "get_home_folder", return_value=home):
+                bridge_module.remember_host_identity("phone", "HOST-A")
+                self.assertFalse(path.exists())
+                path.write_bytes(plistlib.dumps({"private_key": b"k"}))
+                bridge_module.remember_host_identity("phone", "HOST-A")
+            self.assertEqual(plistlib.loads(path.read_bytes()), {"private_key": b"k", "host_identifier": "HOST-A"})
 
 
 if __name__ == "__main__":

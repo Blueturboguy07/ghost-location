@@ -40,9 +40,9 @@ from packaging.version import Version
 from pymobiledevice3 import usbmux
 from pymobiledevice3.bonjour import browse_mobdev2, browse_remotepairing
 from pymobiledevice3.common import get_home_folder
-from pymobiledevice3.exceptions import AlreadyMountedError, RemotePairingCompletedError
+from pymobiledevice3.exceptions import AlreadyMountedError, ConnectionTerminatedError, RemotePairingCompletedError
 from pymobiledevice3.lockdown import create_using_tcp, create_using_usbmux
-from pymobiledevice3.pair_records import iter_remote_paired_identifiers
+from pymobiledevice3.pair_records import get_remote_pairing_record_filename, iter_remote_paired_identifiers
 from pymobiledevice3.remote import remotexpc, userspace_tunnel
 from pymobiledevice3.remote.core_device.core_device_service import CoreDeviceService
 from pymobiledevice3.remote.tunnel_service import (CoreDeviceTunnelProxy, RemotePairingLockdownService,
@@ -50,6 +50,21 @@ from pymobiledevice3.remote.tunnel_service import (CoreDeviceTunnelProxy, Remote
 from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
 from pymobiledevice3.services.dvt.instruments.location_simulation import LocationSimulation
 from pymobiledevice3.services.mobile_image_mounter import PersonalizedImageMounter, fetch_personalized_ddi
+
+
+class WifiError(ConnectionError):
+    """A Wi-Fi problem whose message already tells the user what to do."""
+
+
+NOT_FOUND = "This trusted iPhone was not found on Wi-Fi. Unlock it, use the same network and enable Wi-Fi over USB first."
+CABLE_ONLY = ("This iPhone answers only through the cable, not over Wi-Fi. On the iPhone, turn on Wi-Fi and join the "
+              "same network as this computer (not a guest network), keep it unlocked, then try again.")
+PAIRING_REJECTED = ("An iPhone answered on Wi-Fi but did not accept this computer's saved pairing. "
+                    "Connect it by USB and choose Switch to Wi-Fi to pair again.")
+# Last addresses that proved to be a given phone. Bonjour answers come and go while a
+# phone sleeps, so reconnects try these first; identity is still verified every time.
+KNOWN_LOCKDOWN = {}
+KNOWN_TUNNEL = {}
 
 
 def emit(value):
@@ -83,6 +98,8 @@ def standalone_input(method, params):
 
 
 def explain(error):
+    if isinstance(error, WifiError):
+        return str(error)
     name = type(error).__name__
     if "Usbmuxd" in name:
         return "Apple USB services are unavailable. On Windows, install iTunes and reconnect the cable."
@@ -124,15 +141,20 @@ async def browse_wifi(*browsers, rounds=4, timeout=2):
     A phone's advertisements often list only its USB-link addresses and omit the
     Wi-Fi one for a round, so browse a few short rounds until one appears. Each
     browser is asked concurrently; ports come from the first browser listing an address.
+    Raises WifiError when a phone answered every round but only over its cable.
     """
-    found = {}
+    found, cable_only = {}, False
     for _ in range(rounds):
         for answers in await asyncio.gather(*(browse(timeout=timeout) for browse in browsers)):
             for answer in answers:
-                for address in wifi_addresses(answer):
+                addresses = wifi_addresses(answer)
+                cable_only = cable_only or bool(answer.addresses and not addresses)
+                for address in addresses:
                     found.setdefault(address, answer.port)
         if found:
             break
+    if cable_only and not found:
+        raise WifiError(CABLE_ONLY)
     return found
 
 
@@ -151,7 +173,16 @@ async def get_mobdev2_lockdowns(only_paired=True, timeout=2):
     if only_paired and not records:
         return
     yielded = set()
-    for address in await browse_wifi(browse_mobdev2, browse_remotepairing, timeout=timeout):
+
+    async def addresses():
+        known = list(dict.fromkeys(KNOWN_LOCKDOWN.values()))
+        for address in known:
+            yield address
+        for address in await browse_wifi(browse_mobdev2, browse_remotepairing, timeout=timeout):
+            if address not in known:
+                yield address
+
+    async for address in addresses():
         for record in records or [None]:
             try:
                 lockdown = await asyncio.wait_for(
@@ -166,6 +197,7 @@ async def get_mobdev2_lockdowns(only_paired=True, timeout=2):
                 await lockdown.close()
                 continue
             yielded.add(lockdown.udid)
+            KNOWN_LOCKDOWN[lockdown.udid] = address
             yield address, lockdown
             break
 
@@ -187,7 +219,7 @@ async def connection_lockdown(udid, autopair=False):
                 if lockdown.udid == udid and lockdown.paired:
                     return lockdown
                 await lockdown.close()
-    raise ConnectionError("This trusted iPhone was not found on Wi-Fi. Unlock it, use the same network and enable Wi-Fi over USB first.")
+    raise WifiError(NOT_FOUND)
 
 
 async def mount_developer_image(provider):
@@ -207,15 +239,45 @@ async def wifi_tunnel_service(udid):
     checks the tunnel's udid.
     """
     if udid not in set(iter_remote_paired_identifiers()):
-        raise ConnectionError("This iPhone is not set up for Wi-Fi yet. Connect it by USB and choose Switch to Wi-Fi.")
-    for address, port in (await browse_wifi(browse_remotepairing)).items():
+        raise WifiError("This iPhone is not set up for Wi-Fi yet. Connect it by USB and choose Switch to Wi-Fi.")
+    async def attempt(address, port):
         service = RemotePairingTunnelService(udid, address, port)
         try:
             await asyncio.wait_for(service.connect(autopair=False), 5)
-            return service
-        except Exception:
+        except BaseException:
             await service.close()
-    raise ConnectionError("This trusted iPhone was not found on Wi-Fi. Unlock it, use the same network and enable Wi-Fi over USB first.")
+            raise
+        KNOWN_TUNNEL[udid] = (address, port)
+        return service
+
+    if known := KNOWN_TUNNEL.get(udid):
+        with suppress(Exception):
+            return await attempt(*known)
+        KNOWN_TUNNEL.pop(udid, None)
+    rejected = False
+    for address, port in (await browse_wifi(browse_remotepairing)).items():
+        try:
+            return await attempt(address, port)
+        except ConnectionTerminatedError:
+            rejected = True  # Pair-verify was refused, unlike an unreachable host.
+        except Exception:
+            continue
+    raise WifiError(PAIRING_REJECTED if rejected else NOT_FOUND)
+
+
+def remember_host_identity(udid, identifier):
+    """Keep the identity the phone paired with inside its pairing record.
+
+    Upstream recomputes it from the current hostname, which macOS changes between
+    networks. The phone then sees an unknown computer and refuses the tunnel.
+    """
+    path = get_home_folder() / f"{get_remote_pairing_record_filename(udid)}.plist"
+    if not path.exists():
+        return
+    record = plistlib.loads(path.read_bytes())
+    if record.get("host_identifier") != identifier:
+        record["host_identifier"] = identifier
+        path.write_bytes(plistlib.dumps(record))
 
 
 async def strict_usb_provider(serial, autopair, remotepairing_fallback=False):
@@ -287,7 +349,7 @@ class Bridge:
                                 if lockdown.udid not in seen and lockdown.paired:
                                     result.append(await self.describe(lockdown, "wifi"))
                                     seen.add(lockdown.udid)
-            except TimeoutError:
+            except (TimeoutError, WifiError):
                 pass
             return result
         for device in await usbmux.list_devices():
@@ -320,7 +382,15 @@ class Bridge:
                 pass
             finally:
                 await pairing.close()
+            remember_host_identity(udid, pairing.identifier)
         return {"enabled": True, "message": "Wi-Fi enabled. Keep both devices on the same network, then choose Wi-Fi in Ghost."}
+
+    async def verify_wifi(self, udid):
+        """Prove both Wi-Fi channels work before the caller gives up its USB stream."""
+        async with await connection_lockdown(udid) as lockdown:
+            device = await self.describe(lockdown, "wifi")
+        await (await wifi_tunnel_service(udid)).close()
+        return device
 
     async def prepare(self, udid, mount=True):
         async with await connection_lockdown(udid, autopair=True) as lockdown:
@@ -529,6 +599,8 @@ class Bridge:
         # must not pause the persistent DVT refresh loop behind slow trust probes.
         if method == "discover":
             return await self.discover()
+        if method == "verify-wifi":
+            return await self.verify_wifi(params.get("udid"))
         async with self.lock:
             if method == "enable-wifi":
                 return await self.enable_wifi(params.get("udid"))

@@ -210,6 +210,17 @@ try {
   await page.getByRole('button', {name: 'Close connection settings', exact: true}).click();
   assert.match(await page.locator('#connection-options').textContent(), /Wi-Fi/);
   console.log('PASS: Wi-Fi prompt, dismissal, active-route handoff, separate Android pairing/connect ports, persistent drafts and pairing-code cleanup.');
+  // The Mac browser needs a pin but no phone; none is connected at this point.
+  await page.locator('[data-location-mode="fixed"]').click();
+  await page.locator('#mac-open').click();
+  await page.locator('#mac-close').waitFor();
+  assert.match(await page.locator('#mac-status').textContent(), /Google Chrome window see/);
+  await page.locator('#mac-section').scrollIntoViewIfNeeded();
+  await page.screenshot({path: path.join(artifacts, 'ghost-mac-browser.png')});
+  await page.locator('#mac-close').click();
+  await page.locator('#mac-close').waitFor({state: 'hidden'});
+  assert.deepEqual((await page.evaluate(() => window.ghostFixture.getCalls())).map(call => call.method).slice(-2), ['setMacBrowser', 'closeMacBrowser']);
+  console.log('PASS: Mac browser opens at the pin and closes without a phone.');
   assert.deepEqual(rendererErrors, [], 'The renderer raised an error.');
   const blockedRequests = await application.evaluate(() => globalThis.ghostRendererFixture.blockedRequests);
   assert.ok(blockedRequests > 0, 'The fixture did not demonstrate that external map requests were blocked.');
