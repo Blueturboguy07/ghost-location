@@ -462,3 +462,21 @@ test('idle USB handoff selects verified Wi-Fi without sending any location', asy
   assert.equal(c.state.session, null); assert.equal(c.state.devices[0].serial, wifiPhone.serial);
   assert.deepEqual(calls, ['persist']);
 });
+
+test('a finished route does not block Clear, a new route or a new location', async () => {
+  const { c } = await fixture();
+  // 10 m of road: at 45 mph the route ends on the first tick.
+  c.router = { plan: async waypoints => ({ id: `r${waypoints.length}`, waypoints, coordinates: [[-87.6233, 41.8827], [-87.6233, 41.88279]], distanceMeters: 10, durationSeconds: 0.5, speedMph: 45 }) };
+  const stops = [{ latitude: 41.8827, longitude: -87.6233, label: 'A' }, { latitude: 41.89, longitude: -87.63, label: 'B' }];
+  const route = await c.planRoute(stops);
+  await c.startRoute({ deviceId: phone.id, routeId: route.id });
+  assert.throws(() => c.clearRoute(), /restore real location/);
+  for (let i = 0; i < 100 && c.state.route.status !== 'completed'; i += 1) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(c.state.route.status, 'completed');
+  assert.equal(c.clearRoute().route, null);
+  assert.equal(c.getRoute(), null);
+  assert.ok(c.state.session, 'Clear keeps the phone session: Restore still works.');
+  await c.planRoute(stops);
+  await c.applyLocation(point);
+  assert.equal(c.state.session.latitude, 0);
+});

@@ -35,6 +35,7 @@ export function createPreviewBridge() {
     applyLocation: desktopOnly,
     stopLocation: desktopOnly,
     getRoute: async () => null,
+    clearRoute: async () => structuredClone(state),
     planRoute: desktopOnly,
     startRoute: desktopOnly,
     pauseRoute: desktopOnly,
