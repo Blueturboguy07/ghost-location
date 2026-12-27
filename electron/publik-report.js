@@ -29,7 +29,7 @@ svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-
 .bug { position: relative; width: 32px; height: 32px; border-radius: 50%; background: var(--pr-surface); color: var(--pr-text); -webkit-app-region: no-drag; }
 :host([floating]) .bug { width: 36px; height: 36px; }
 @media (pointer: coarse) { .bug::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; } }
-dialog { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; flex-direction: column; overflow: hidden; -webkit-app-region: no-drag;
+dialog { color-scheme: var(--pr-scheme); position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; flex-direction: column; overflow: hidden; -webkit-app-region: no-drag;
   padding: env(safe-area-inset-top, 0px) 0 calc(env(safe-area-inset-bottom, 0px) + var(--pr-keys, 0px)); background: var(--pr-bg); color: var(--pr-text); font: 14px/20px system-ui, -apple-system, "Segoe UI", sans-serif; }
 dialog[open] { display: flex; }
 dialog::backdrop { background: rgba(0, 0, 0, .5); -webkit-app-region: no-drag; }
@@ -154,7 +154,7 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
     const under = document.elementsFromPoint(x, y).filter(e => e.localName !== 'publik-report').map(e => light(getComputedStyle(e).backgroundColor)).find(l => l !== null)
     const dark = under === undefined ? light(getComputedStyle(document.body).color) > 128 : under < 128
     const own = options.colors ?? {}
-    for (const [name, value] of Object.entries({ ...(dark ? DARK : LIGHT), ...(own[dark ? 'dark' : 'light'] ?? own) })) host.style.setProperty(`--pr-${name}`, value)
+    for (const [name, value] of Object.entries({ scheme: dark ? 'dark' : 'light', ...(dark ? DARK : LIGHT), ...(own[dark ? 'dark' : 'light'] ?? own) })) host.style.setProperty(`--pr-${name}`, value)
   }
 
   async function addPictures(files) {
@@ -187,7 +187,8 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
   }
 
   function openReport() {
-    if (page?.dialog.isConnected || !document.body) return
+    if ((page?.dialog.open && page.dialog.isConnected) || !document.body) return
+    page?.gone() // Escape closed it, but its 'close' event comes with the next frame
     if (state === 'sent') state = ''
     const w = words(), field = (tag, id, text, props) => [el('label', { htmlFor: id, textContent: text }), el(tag, { id, ...props })]
     const [whatLabel, what] = field('textarea', 'what', w.what, { maxLength: MOST, placeholder: w.whatHint, value: draft.text, oninput: () => { draft.text = what.value; error = ''; keep(); show() } })
@@ -221,13 +222,16 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
     dialog.addEventListener('paste', e => { if (e.clipboardData.files.length) { e.preventDefault(); addPictures(e.clipboardData.files) } })
     // Without this, a picture that a person drops here replaces the whole window of the app.
     for (const type of ['dragover', 'drop']) dialog.addEventListener(type, e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); if (type === 'drop') addPictures(e.dataTransfer.files) } })
-    const gone = () => { if (page?.dialog === dialog) page = null; host.remove(); view?.removeEventListener('resize', keyboard) }
-    dialog.addEventListener('close', gone) // Escape, and the back key on Android
+    // A dialog that the app opens now by itself (a welcome page after the start) must not cover this page.
+    const above = new MutationObserver(list => { if (dialog.open && list.some(m => m.target.localName === 'dialog' && m.target.open)) { dialog.close(); dialog.showModal(); what.focus() } })
+    const gone = () => { if (page?.dialog === dialog) page = null; host.remove(); above.disconnect(); view?.removeEventListener('resize', keyboard) }
+    dialog.addEventListener('close', () => { if (!dialog.open) gone() }) // Escape, and the back key on Android
     view?.addEventListener('resize', keyboard)
 
     page = { host, dialog, mail, also, show, gone }
     show(); paint(host, innerWidth / 2, innerHeight / 2)
     document.body.append(host); dialog.showModal()
+    above.observe(document.body, { subtree: true, attributeFilter: ['open'] })
     if (matchMedia('(pointer: fine)').matches) what.focus()
     readDevice().then(text => { device = text; also.textContent = details() })
   }
