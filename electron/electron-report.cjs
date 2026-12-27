@@ -42,7 +42,7 @@ async function send(event, report) {
   pictures.filter(p => p[0] === 0xff && p[1] === 0xd8 && p.length < 5e6).forEach((p, i) => form.append('screenshots', new Blob([p], { type: 'image/jpeg' }), `screenshot-${i + 1}.jpg`))
   try {
     const key = typeof options.key === 'function' ? await Promise.resolve().then(options.key).catch(() => null) : options.key
-    const answer = await net.fetch(options.url ?? REPORT_URL, { method: 'POST', body: form, headers: key ? { Authorization: `Bearer ${key}` } : {}, credentials: 'omit', signal: AbortSignal.timeout(60_000) })
+    const answer = await net.fetch(options.url || REPORT_URL, { method: 'POST', body: form, headers: key ? { Authorization: `Bearer ${key}` } : {}, credentials: 'omit', signal: AbortSignal.timeout(60_000) })
     const body = await answer.json()
     if (body?.ok === true) draft.text = ''
     return { ok: body?.ok === true, error: body?.error, statusPath: body?.statusPath }

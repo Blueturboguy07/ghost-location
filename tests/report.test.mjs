@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import Module, { createRequire } from 'node:module';
-import { APP_SLUG } from '../electron/publik.mjs';
+import { APP_SLUG, testOrigin } from '../electron/publik.mjs';
+import { noDeviceIds } from '../src/report-text.js';
 
 // "Report a Bug" (electron/electron-report.cjs, electron/publik-report.js). The report goes to a
 // server on this computer, with a pretended Electron. Nothing here talks to publikhq.com.
@@ -46,5 +47,23 @@ test('the slug of the button is the slug of the publik module, and both windows 
   for (const [page, preload] of [['src/main.js', 'electron/preload.cjs'], ['electron/publik-gate.mjs', 'electron/publik-gate-preload.cjs']]) {
     assert.match(read(page), /PublikReport\.mount\(/);
     assert.match(read(preload), /exposeInMainWorld\('publikReportBridge'/);
+  }
+});
+
+test('the serial number of an Android phone does not go into the report', async () => {
+  await import('../electron/publik-report.js'); // sets the global PublikReport
+  const { clean } = globalThis.PublikReport;
+  for (const id of ['R5CT12ABCDE', 'adb-R5CT12ABCDE-x1Yz9Q._adb-tls-connect._tcp']) {
+    for (const text of [`Android command failed: adb: device '${id}' not found`, `error: ${id} is offline`].slice(0, id.startsWith('adb-') ? 2 : 1)) {
+      assert.equal(clean(noDeviceIds(text)).includes('R5CT12ABCDE'), false, text);
+    }
+  }
+  assert.match(read('src/main.js'), /PublikReport\.note\(noDeviceIds\(message\)\)/);
+});
+
+test('PUBLIK_ORIGIN counts only for a test server on this computer', () => {
+  assert.equal(testOrigin('http://127.0.0.1:8812'), 'http://127.0.0.1:8812');
+  for (const bad of [undefined, '', 'https://evil.example', 'http://127.0.0.1:1@evil.example', 'http://127.0.0.1:1.evil.example', 'http://localhost:8812']) {
+    assert.equal(testOrigin(bad), undefined, String(bad));
   }
 });

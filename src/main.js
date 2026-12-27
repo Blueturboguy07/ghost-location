@@ -9,6 +9,7 @@ import {
 } from 'lucide';
 import { createPreviewBridge } from './preview.js';
 import '../electron/publik-report.js';
+import { noDeviceIds } from './report-text.js';
 
 const isPreview = !window.ghost;
 const detectedHost = /Windows/i.test(navigator.userAgent) ? 'windows' : 'mac';
@@ -219,7 +220,7 @@ function guideFor(host = setupHost, phone = setupPlatform) { return setupGuides[
 function platformName(platform) { return platform === 'ios' ? 'iPhone' : 'Android'; }
 
 function notify(message, error = false) {
-  if (error) PublikReport.note(message);
+  if (error) PublikReport.note(noDeviceIds(message));
   clearTimeout(toastTimer);
   $('#toast-message').textContent = message;
   $('#toast-icon').innerHTML = icon(error ? 'help-circle' : 'check');
