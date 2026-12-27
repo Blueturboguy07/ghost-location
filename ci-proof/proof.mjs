@@ -218,7 +218,7 @@ await stage('2 main window', async () => {
     if (mine === 'none') say(ps('taskbar').slice(0, 3000));
     const [bx, by, bw] = mine.split(' | ').at(-1).split(',').map(Number), task = ps('scan', 'Report a Bug', bx + bw / 2, `${by - 420}-${by}`); say(`task in the menu: ${task}`);
     check(task !== 'none' && await isOpen(page, 15000), 'taskbar > right click > Report a Bug opens the page'); await shot('win-taskbar-after'); await page.keyboard.press('Escape');
-    ps('keys', '%'); await shot('win-alt'); ps('keys', '{ESC}');
+    ps('keys', '%h'); await shot('win-help-menu'); ps('keys', '{ESC}{ESC}');
   } else {
     await ghost.evaluate(({ app }) => app.dock.getMenu().items[0].click()); check(await isOpen(page), 'Dock menu with a minimized window opens the page');
     const w = (await place(ghost, page)).w; check(!w.minimized, 'the window came back from the Dock'); await page.keyboard.press('Escape');
