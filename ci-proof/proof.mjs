@@ -146,6 +146,7 @@ await stage('2 main window', async () => {
   const ghost = await launch(), page = await mainPage(ghost), bad = [];
   page.on('console', m => { if (m.type() === 'error') bad.push(m.text()); });
   await page.addInitScript(() => { globalThis.csp = []; addEventListener('securitypolicyviolation', e => csp.push(`${e.violatedDirective} ${e.blockedURI}`)); });
+  await page.waitForLoadState('load'); await sleep(4000); // Ghost stops with an error when the first load is cut
   await page.reload({ waitUntil: 'domcontentloaded' }); await page.locator('.titlebar').waitFor(); await sleep(3000);
   const policy = await page.evaluate(async () => (await fetch('ghost://app/index.html')).headers.get('content-security-policy')); say(`CSP: ${policy}`);
   check(/script-src 'self';/.test(policy) && /connect-src 'self';/.test(policy), 'the CSP has no new address and no new permission');

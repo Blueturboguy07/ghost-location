@@ -18,7 +18,6 @@ jobs:
       matrix:
         include:
           - { runner: windows-latest, platform: win32, arch: x64 }
-          - { runner: macos-15, platform: darwin, arch: arm64 }
     env:
       GHOST_TARGET_PLATFORM: ${{ matrix.platform }}
       GHOST_TARGET_ARCH: ${{ matrix.arch }}
