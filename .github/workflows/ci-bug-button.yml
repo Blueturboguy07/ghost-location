@@ -1,0 +1,72 @@
+name: ci-bug-button
+on:
+  push:
+    branches: ['ci/bug-button']
+permissions:
+  contents: read
+env:
+  PUBLIK_UPDATES: '0'
+  DO_NOT_TRACK: '1'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+jobs:
+  proof:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, platform: win32, arch: x64 }
+          - { runner: macos-15, platform: darwin, arch: arm64 }
+    env:
+      GHOST_TARGET_PLATFORM: ${{ matrix.platform }}
+      GHOST_TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '24.18.0', cache: npm }
+      - id: python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: '3.12.10' }
+      - run: npm ci
+      - id: runtimes
+        uses: actions/cache@v4
+        with:
+          path: resources
+          key: runtimes-${{ matrix.platform }}-${{ hashFiles('sidecar/**', 'scripts/prepare-*.mjs', 'scripts/build-ios-sidecar.mjs', 'package-lock.json') }}
+      - if: steps.runtimes.outputs.cache-hit != 'true'
+        run: npm run runtime:prepare
+        env:
+          GHOST_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
+      - run: npm test
+      - name: Windows installer, installed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm run dist -- --publish never --x64
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $installer = (Get-ChildItem release\Ghost-*-win-x64.exe | Select-Object -First 1).FullName
+          Start-Process -FilePath $installer -ArgumentList '/S' -Wait
+          $exe = (Get-ChildItem "$env:LOCALAPPDATA\Programs", $env:ProgramFiles -Recurse -Depth 2 -Filter Ghost.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          "GHOST_EXE=$exe" >> $env:GITHUB_ENV
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+      - name: Mac app
+        if: runner.os == 'macOS'
+        run: |
+          npm run pack -- --publish never --arm64
+          echo "GHOST_EXE=$PWD/$(ls -d release/mac*/Ghost.app | head -1)/Contents/MacOS/Ghost" >> "$GITHUB_ENV"
+          swiftc -O ci-proof/click.swift -o ci-proof/click
+      - name: Proof
+        shell: bash
+        timeout-minutes: 15
+        run: VERSION=$(node -p "require('./package.json').version") node ci-proof/proof.mjs "$GHOST_EXE" pictures 2>&1 | tee proof.txt; exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: proof-${{ matrix.platform }}
+          retention-days: 3
+          path: |
+            pictures
+            proof.txt
