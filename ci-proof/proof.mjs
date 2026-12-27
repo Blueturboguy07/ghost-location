@@ -14,7 +14,8 @@ mkdirSync(out, { recursive: true });
 const failed = [], notes = [];
 const check = (ok, text) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${text}`); if (!ok) failed.push(text); return ok; };
 const say = text => { console.log(`INFO  ${text}`); notes.push(text); };
-const stage = async (name, run) => { console.log(`\n== ${name}`); try { await run(); } catch (error) { check(false, `${name}: ${String(error.message).split('\n').slice(0, 4).join(' / ')}`); } };
+const stage = async (name, run) => { console.log(`\n== ${name}`); try { await run(); } catch (error) { check(false, `${name}: ${String(error.message).split('\n').slice(0, 4).join(' / ')}`); await shot(`failed-${name[0]}`); } finally { if (running) await stop(running); } };
+let running = null;
 
 // ---- a local publik ----
 const KEY = 'pk_live_ghostproof000_00000000000000000000000000000000';
@@ -56,11 +57,12 @@ delete env.ELECTRON_RUN_AS_NODE;
 const fresh = () => { for (const d of [publikDir, userData]) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); };
 async function launch(...args) {
   const ghost = await _electron.launch({ executablePath: exe, args, env, timeout: 60000 });
+  running = ghost;
   await ghost.evaluate(({ shell }) => { globalThis.opened = []; shell.openExternal = async url => { globalThis.opened.push(url); }; });
   return ghost;
 }
 async function stop(ghost) {
-  const child = ghost.process();
+  running = null; const child = ghost.process();
   await Promise.race([ghost.close().catch(() => {}), sleep(15000)]);
   if (child.exitCode === null) { if (win) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F']); else child.kill('SIGKILL'); }
   await sleep(1500);
@@ -144,7 +146,7 @@ await stage('2 main window', async () => {
   const ghost = await launch(), page = await mainPage(ghost), bad = [];
   page.on('console', m => { if (m.type() === 'error') bad.push(m.text()); });
   await page.addInitScript(() => { globalThis.csp = []; addEventListener('securitypolicyviolation', e => csp.push(`${e.violatedDirective} ${e.blockedURI}`)); });
-  await page.reload(); await page.locator('.titlebar').waitFor(); await sleep(3000);
+  await page.reload({ waitUntil: 'domcontentloaded' }); await page.locator('.titlebar').waitFor(); await sleep(3000);
   const policy = await page.evaluate(async () => (await fetch('ghost://app/index.html')).headers.get('content-security-policy')); say(`CSP: ${policy}`);
   check(/script-src 'self';/.test(policy) && /connect-src 'self';/.test(policy), 'the CSP has no new address and no new permission');
   if (!win) { await sleep(1000); prompts(); await sleep(500); }
