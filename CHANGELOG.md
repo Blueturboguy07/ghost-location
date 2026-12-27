@@ -4,7 +4,7 @@
 
 **New** - Report a Bug: the button at the top right and on the app's icon opens a page that goes to the people who build the app.
 
-- The button is on the sign-in page too. You also find Report a Bug in the Help menu (Mac), in the Dock menu (Mac) and in the taskbar menu (Windows).
+- The button is on the sign-in page too. Report a Bug is also in the Help menu, in the Dock menu (Mac) and in the taskbar menu (Windows).
 - The page shows everything that goes with your report. You can add up to 3 screenshots.
 
 ## 0.1.14
