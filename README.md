@@ -5,7 +5,7 @@ place, drop a pin, or enter coordinates, then explicitly apply it to your select
 phone. Windows and macOS share one interface and use the appropriate iPhone or
 Android adapter.
 
-Current version: **0.1.14**. See [CHANGELOG.md](CHANGELOG.md) for the self-updater, sign-in, onboarding,
+Current version: **0.1.15**. See [CHANGELOG.md](CHANGELOG.md) for the self-updater, sign-in, onboarding,
 interface, Android cleanup, Windows packaging, recovery-record, and reconnection changes.
 
 ![Ghost following an example road route in Chicago](docs/images/ghost-route.png)
@@ -14,7 +14,7 @@ interface, Android cleanup, Windows packaging, recovery-record, and reconnection
 
 ## Download and install
 
-Get [Ghost 0.1.14 for Mac or Windows](https://github.com/Blueturboguy07/ghost-location/releases/tag/v0.1.14).
+Get [Ghost 0.1.15 for Mac or Windows](https://github.com/Blueturboguy07/ghost-location/releases/tag/v0.1.15).
 Follow the [setup guide](SETUP.md) for Mac → iPhone, Windows → iPhone, Mac → Android, or Windows → Android, or use [Publik's guided install](https://publikhq.com/ghost/install).
 
 The downloads include the phone runtimes. No programming tools or Ghost account are needed. Ghost opens with
@@ -193,6 +193,13 @@ operating system, the processor type and the computer name. The key is kept in t
 account (`apps/ghost.json`; macOS: `~/Library/Application Support/publik`, Windows: `%LOCALAPPDATA%\publik`). At each start Ghost
 checks this key with publik and does not ask again while you stay signed in. One module, `electron/publik.mjs`, does the sign-in and the usage counts. A run
 from source (`npm run dev`, `npm start`) skips the sign-in.
+
+## Report a Bug
+
+The bug button at the top right, the Help menu, the Dock menu (Mac) and the taskbar menu (Windows) open **Report a Bug**. The page
+shows everything that goes with a report: your text, your screenshots, your email if you give it, the version of Ghost, the system, the
+last pages and the last error messages. Nothing is sent before you press **Send Report**. The report goes to publik with this
+computer's publik key.
 
 ## Usage counts
 

@@ -68,7 +68,7 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
     .replace(/Bearer\s+[^\s"']+/gi, 'Bearer <key>')
     .replace(/(?:pk_|pat_|pbt_|\bsk[-_]|\bgh[a-z]_|\beyJ|\bAIza)[\w.~+/=-]+/g, '<key>')
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}/gi, '<email>')
-    .replace(/(https?:\/\/[^\s"'?#]+)[?#][^\s"']*/g, '$1').replace(PATH, '<path>').replace(FILE, '<file>')
+    .replace(/(https?:\/\/[^\s"'?#]+)[?#][^\s"']*/g, '$1').replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, '<address>').replace(PATH, '<path>').replace(FILE, '<file>')
     .replace(/“[^”]*”|„[^“”]*[“”]|«[^»]*»/g, '“…”').replace(/".*"|".*$/, q => bare(q) ? q : '"…"')
     .replace(/(^|[\s([:=,])(['`][^'`]*['`])/g, (all, before, q) => bare(q) ? all : `${before}'…'`).trim()
 
@@ -116,6 +116,8 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
   // ---- The page. The draft stays here when the page closes, until it is sent. ----
   const draft = { text: '', email: '', pictures: [] }
   let options = { slug: APP_SLUG, app: 'This app', platform: system }, device = system, state = '', error = '', page = null, sheet, probe
+  /** Electron: the main process keeps the text too, because a sign-in window goes away. */
+  const keep = () => options.keep?.({ text: draft.text, email: draft.email })
   const words = () => ({ ...WORDS, ...(typeof options.lang === 'function' ? options.lang() : options.lang) })
 
   // No innerHTML and no style attribute: a strict Content-Security-Policy refuses them.
@@ -188,8 +190,8 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
     if (page?.dialog.isConnected || !document.body) return
     if (state === 'sent') state = ''
     const w = words(), field = (tag, id, text, props) => [el('label', { htmlFor: id, textContent: text }), el(tag, { id, ...props })]
-    const [whatLabel, what] = field('textarea', 'what', w.what, { maxLength: MOST, placeholder: w.whatHint, value: draft.text, oninput: () => { draft.text = what.value; error = ''; show() } })
-    const [mailLabel, mail] = field('input', 'mail', w.email, { type: 'email', autocomplete: 'email', maxLength: 320, placeholder: w.emailHint, value: draft.email, oninput: () => { draft.email = mail.value } })
+    const [whatLabel, what] = field('textarea', 'what', w.what, { maxLength: MOST, placeholder: w.whatHint, value: draft.text, oninput: () => { draft.text = what.value; error = ''; keep(); show() } })
+    const [mailLabel, mail] = field('input', 'mail', w.email, { type: 'email', autocomplete: 'email', maxLength: 320, placeholder: w.emailHint, value: draft.email, oninput: () => { draft.email = mail.value; keep() } })
     const file = el('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: () => { addPictures(file.files).then(() => { file.value = '' }) } })
     const pics = el('div', { className: 'pics', aria: { role: 'group', label: w.pictures } }), also = el('small', { textContent: details() })
     const add = el('button', { type: 'button', className: 'add', onclick: () => file.click(), aria: { label: w.add } }, icon(PLUS))
@@ -234,9 +236,9 @@ footer button:disabled, footer button[aria-disabled=true] { opacity: .45; cursor
   /** Puts the button at the top right, or into `target` / left of `before`. Returns a function that takes it away. */
   function mount(given = {}) {
     const bridge = globalThis.publikReportBridge // Electron: see electron-preload.cjs
-    options = { ...options, ...bridge?.info, ...(bridge && { send: bridge.send }), ...given }
+    options = { ...options, ...bridge?.info, ...(bridge && { send: bridge.send, keep: bridge.keep }), ...given }
     if (!options.slug) console.error('publik-report: write the slug of the app in APP_SLUG')
-    if (bridge && !mount.wired) { mount.wired = true; bridge.onOpen(openReport) }
+    if (bridge && !mount.wired) { mount.wired = true; Object.assign(draft, bridge.info.draft); bridge.onOpen(openReport) }
     if (given.target === null) return () => {} // no button: the app opens the page from its own menu
     const host = makeHost(el('button', { type: 'button', className: 'bug', title: words().title, onclick: openReport, aria: { label: words().title } }, icon(BUG, 20)))
     const find = at => typeof at === 'string' ? document.querySelector(at) : at

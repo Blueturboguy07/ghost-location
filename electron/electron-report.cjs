@@ -6,7 +6,7 @@ const path = require('node:path')
 
 const REPORT_URL = 'https://publikhq.com/api/report', LABEL = 'Report a Bug', FLAG = '--report-a-bug', ID = 'publik-report'
 const pages = new Set(), known = new WeakSet() // the web pages that have the button
-let options = {}, waiting = process.argv.includes(FLAG), first // `first`: the page that got a call that waited
+let options = {}, draft = {}, waiting = process.argv.includes(FLAG), first // `first`: the page that got a call that waited
 
 /** For a tray menu or a menu of the app: Menu.buildFromTemplate([..., reportItem()]) */
 const reportItem = () => ({ id: ID, label: options.label ?? LABEL, click: openReport })
@@ -44,6 +44,7 @@ async function send(event, report) {
     const key = typeof options.key === 'function' ? await Promise.resolve().then(options.key).catch(() => null) : options.key
     const answer = await net.fetch(options.url ?? REPORT_URL, { method: 'POST', body: form, headers: key ? { Authorization: `Bearer ${key}` } : {}, credentials: 'omit', signal: AbortSignal.timeout(60_000) })
     const body = await answer.json()
+    if (body?.ok === true) draft.text = ''
     return { ok: body?.ok === true, error: body?.error, statusPath: body?.statusPath }
   } catch { return { ok: false } }
 }
@@ -72,7 +73,9 @@ function setupReport(given) {
   options = { app: app.getName(), version: app.getVersion(), platform, ...given }
   const { slug, version } = options, system = process.getSystemVersion()
   const os = platform === 'windows' ? `Windows ${Number(system.split('.')[2]) >= 22000 ? 11 : 10} (${system})` : `${platform === 'macos' ? 'macOS' : 'Linux'} ${system}`
-  ipcMain.on('publik-report:info', event => { event.returnValue = { slug, app: options.app, version, platform, os, signedIn: Boolean(options.key) } })
+  ipcMain.on('publik-report:info', event => { event.returnValue = { slug, app: options.app, version, platform, os, signedIn: Boolean(options.key), draft } })
+  // The text that is not sent yet. The sign-in window loads a new page for each step and then closes, so the text must live here.
+  ipcMain.on('publik-report:draft', (_event, given) => { draft = { text: String(given?.text ?? '').slice(0, 4000), email: String(given?.email ?? '').slice(0, 320) } })
   ipcMain.handle('publik-report:send', send)
   ipcMain.on('publik-report:ready', ({ sender }) => {
     pages.add(sender)
