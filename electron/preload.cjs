@@ -33,3 +33,10 @@ contextBridge.exposeInMainWorld('ghost', Object.freeze({
     return () => ipcRenderer.removeListener('ghost:state', listener);
   }
 }));
+
+// "Report a Bug" (electron/electron-report.cjs).
+contextBridge.exposeInMainWorld('publikReportBridge', {
+  info: ipcRenderer.sendSync('publik-report:info'),
+  send: report => ipcRenderer.invoke('publik-report:send', report),
+  onOpen: open => { ipcRenderer.on('publik-report:open', () => open()); ipcRenderer.send('publik-report:ready') },
+});

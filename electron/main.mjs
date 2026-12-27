@@ -11,15 +11,21 @@ import { run } from '../backend/process.mjs';
 import { wifiStatus } from '../backend/network.mjs';
 // The publik module: Sign in with publik at start-up and the usage counts (electron/publik.mjs).
 // The gate window is electron/publik-gate.mjs.
-import { ensureSignedIn } from './publik.mjs';
+import { APP_SLUG, ensureSignedIn, readCredential } from './publik.mjs';
 import { electronGateUI } from './publik-gate.mjs';
 // Signed self-updates from publik's update feed (electron/publik-updater.cjs, see docs/updates.md).
 import updater from './publik-updater.cjs';
+// "Report a Bug": the call to publik, the Help menu, the Dock menu and the Windows taskbar menu.
+import report from './electron-report.cjs';
 
 const rootPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const devUrl = !app.isPackaged && process.env.GHOST_DEV_URL === 'http://127.0.0.1:5173' ? process.env.GHOST_DEV_URL : null;
 if (!app.isPackaged) app.setPath('userData', process.env.GHOST_TEST_DATA || path.join(rootPath, '.ghost-dev'));
 app.setName('Ghost');
+// The ID of the installer's shortcut (build.appId). Without it, the taskbar menu goes to another ID than the pinned icon.
+if (process.platform === 'win32') app.setAppUserModelId('org.ghostlocation.desktop');
+report.setupReport({ slug: APP_SLUG, app: 'Ghost', key: () => readCredential()?.key,
+  url: process.env.PUBLIK_ORIGIN && `${process.env.PUBLIK_ORIGIN}/api/report` }); // PUBLIK_ORIGIN: tests only
 protocol.registerSchemesAsPrivileged([{ scheme: 'ghost', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
 
 let window, controller, poll, wakeLock, quitting = false, quitPending = false;

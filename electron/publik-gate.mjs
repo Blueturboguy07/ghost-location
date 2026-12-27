@@ -12,10 +12,13 @@
 //
 // Closing the gate window before the gate resolves quits the app: there is no way past it.
 import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PRELOAD = join(dirname(fileURLToPath(import.meta.url)), "publik-gate-preload.cjs");
+// The bug button. The page is a data: address, so it cannot load a file.
+const REPORT = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "publik-report.js"), "utf8");
 const CHANNEL = "publik-gate:press";
 
 function esc(s) {
@@ -54,7 +57,8 @@ function page(screen, appName) {
 <p>${esc(screen.body)}</p>
 ${screen.note ? `<p class="note">${esc(screen.note)}</p>` : ""}
 <div class="buttons">${buttons}</div>
-</main><script>
+</main><script>${REPORT}</script><script>
+  PublikReport.mount({ pages: ["${esc(screen.id)}"] });
   for (const b of document.querySelectorAll("button")) {
     b.addEventListener("click", () => { if (window.publikGate) window.publikGate.press(b.dataset.action); });
   }
