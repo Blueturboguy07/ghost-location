@@ -116,7 +116,7 @@ await stage('1 sign-in page', async () => {
   const got = publik.reports[n]; say(`sign-in report: ${JSON.stringify(got?.fields)} auth=${got?.auth?.slice(0, 13)}`);
   check(got?.fields.appSlug === 'ghost' && /Pages: sign_in/.test(got.fields.description) && got.auth === `Bearer ${KEY}` && got.fields.email === 'ci@example.com', 'sign-in page: the report arrives, before the sign-in');
   await page.getByRole('button', { name: 'Done' }).click();
-  await ghost.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark'; }); await sleep(800); await shot('gate-dark');
+  await ghost.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'dark'; }); await page.emulateMedia({ colorScheme: 'dark' }); await sleep(1000); await shot('gate-dark');
   await button(page).click(); await isOpen(page); await shot('gate-dark-report');
   await text(page).fill('Started on the sign-in page.'); await page.keyboard.press('Escape');
   await ghost.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = 'system'; });
