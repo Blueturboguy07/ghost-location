@@ -58,6 +58,12 @@ jobs:
           npm run pack -- --publish never --arm64
           echo "GHOST_EXE=$PWD/$(ls -d release/mac*/Ghost.app | head -1)/Contents/MacOS/Ghost" >> "$GITHUB_ENV"
           swiftc -O ci-proof/click.swift -o ci-proof/click
+      # A hard guard: nothing in this job can reach the real server.
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 publikhq.com"
+      - if: runner.os == 'macOS'
+        run: echo "127.0.0.1 publikhq.com" | sudo tee -a /etc/hosts
       - name: Proof
         shell: bash
         timeout-minutes: 15

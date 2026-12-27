@@ -216,7 +216,7 @@ await stage('2 main window', async () => {
     console.log('\n== 4 Windows taskbar'); say(ps('ids'));
     const mine = ps('find', '*Ghost*', 'Shell_TrayWnd', 'right'); say(`taskbar button: ${mine}`); await sleep(3000); await shot('win-taskbar-menu');
     if (mine === 'none') say(ps('taskbar').slice(0, 3000));
-    const task = ps('find', 'Report a Bug', '', 'left'); say(`task in the menu: ${task}`);
+    const [bx, by, bw] = mine.split(' | ').at(-1).split(',').map(Number), task = ps('scan', 'Report a Bug', bx + bw / 2, `${by - 420}-${by}`); say(`task in the menu: ${task}`);
     check(task !== 'none' && await isOpen(page, 15000), 'taskbar > right click > Report a Bug opens the page'); await shot('win-taskbar-after'); await page.keyboard.press('Escape');
     ps('keys', '%'); await shot('win-alt'); ps('keys', '{ESC}');
   } else {
@@ -239,7 +239,14 @@ await stage('6 closed app, not signed in', async () => {
   await stop(ghost);
 });
 if (win) await stage('7 Start menu, app closed', async () => {
-  ps('keys', '^{ESC}'); await sleep(2500); ps('keys', 'Ghost'); await sleep(5000); await shot('win-start-menu'); ps('keys', '{ESC}');
+  // Windows starts the app itself, so the test address must be in the settings of the user.
+  publik.claimed = true; publik.reports.length = 0;
+  for (const name of ['PUBLIK_ORIGIN', 'PUBLIK_APP_TOKEN', 'PUBLIK_UPDATES', 'DO_NOT_TRACK']) ps('env', name, env[name]);
+  await sleep(3000);
+  ps('keys', '^{ESC}'); await sleep(2500); ps('keys', 'Ghost'); await sleep(5000); await shot('win-start-menu');
+  const task = ps('scan', 'Report a Bug', 1008, '560-1010'); say(`task of the closed app: ${task}`);
+  check(task !== 'none', 'Start menu, app closed: "Report a Bug" is there (the pinned icon has the same list)');
+  await sleep(15000); await shot('win-start-menu-after');
 });
 server.close(); server.closeAllConnections();
 console.log(`\nRESULT ${process.platform}: ${failed.length ? `FAIL (${failed.length})\n- ${failed.join('\n- ')}` : 'PASS'}`);

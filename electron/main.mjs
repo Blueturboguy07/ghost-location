@@ -23,6 +23,7 @@ const devUrl = !app.isPackaged && process.env.GHOST_DEV_URL === 'http://127.0.0.
 if (!app.isPackaged) app.setPath('userData', process.env.GHOST_TEST_DATA || path.join(rootPath, '.ghost-dev'));
 app.setName('Ghost');
 // The ID of the installer's shortcut (build.appId). Without it, the taskbar menu goes to another ID than the pinned icon.
+if (process.platform === 'win32') app.setAppUserModelId('org.ghostlocation.desktop');
 report.setupReport({ slug: APP_SLUG, app: 'Ghost', key: () => readCredential()?.key,
   url: process.env.PUBLIK_ORIGIN && `${process.env.PUBLIK_ORIGIN}/api/report` }); // PUBLIK_ORIGIN: tests only
 protocol.registerSchemesAsPrivileged([{ scheme: 'ghost', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);

@@ -1,7 +1,7 @@
 # Real desktop of the Windows runner: pictures with the native window buttons, real mouse and keys, the taskbar.
 param([string]$cmd, [string]$a, [string]$b, [string]$c)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, WindowsBase, UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Mouse {
@@ -40,6 +40,15 @@ switch ($cmd) {
     "$($e.Current.Name) | $($e.Current.ControlType.ProgrammaticName) | $([int]$r.X),$([int]$r.Y),$([int]$r.Width),$([int]$r.Height)"
     if ($c) { Click ([int]($r.X + $r.Width / 2)) ([int]($r.Y + $r.Height / 2)) ($c -eq 'right') }
   }
+  'scan' { # name, x, 'from-to': the first thing with this name on a vertical line, and a real click on it
+    $from, $to = $c.Split('-') | ForEach-Object { [int]$_ }
+    for ($y = $from; $y -lt $to; $y += 8) {
+      try { $e = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point ([int]$b), $y)) } catch { continue }
+      if ($e.Current.Name -like $a) { "$($e.Current.Name) | $($e.Current.ControlType.ProgrammaticName) | $b,$y"; Click ([int]$b) ($y + 4) $false; exit 0 }
+    }
+    'none'
+  }
+  'env' { [Environment]::SetEnvironmentVariable($a, $b, 'User') }
   'taskbar' {
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     foreach ($top in $root.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)) {
