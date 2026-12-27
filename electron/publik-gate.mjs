@@ -58,7 +58,7 @@ function page(screen, appName) {
 ${screen.note ? `<p class="note">${esc(screen.note)}</p>` : ""}
 <div class="buttons">${buttons}</div>
 </main><script>${REPORT}</script><script>
-  PublikReport.mount({ pages: ["${esc(screen.id)}"] });
+  PublikReport.mount({ pages: ["${esc(screen.id)}"], colors: { light: { bg: "#fafafa", surface: "#ededed", text: "#1b1b1b" }, dark: { bg: "#1e1e1e", surface: "#2c2c2c", text: "#ececec", line: "#484848" } } });
   for (const b of document.querySelectorAll("button")) {
     b.addEventListener("click", () => { if (window.publikGate) window.publikGate.press(b.dataset.action); });
   }
