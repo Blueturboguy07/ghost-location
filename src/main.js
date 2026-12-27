@@ -8,6 +8,8 @@ import {
   ChevronLeft,
 } from 'lucide';
 import { createPreviewBridge } from './preview.js';
+import '../electron/publik-report.js';
+import { noDeviceIds } from './report-text.js';
 
 const isPreview = !window.ghost;
 const detectedHost = /Windows/i.test(navigator.userAgent) ? 'windows' : 'mac';
@@ -218,6 +220,7 @@ function guideFor(host = setupHost, phone = setupPlatform) { return setupGuides[
 function platformName(platform) { return platform === 'ios' ? 'iPhone' : 'Android'; }
 
 function notify(message, error = false) {
+  if (error) PublikReport.note(noDeviceIds(message));
   clearTimeout(toastTimer);
   $('#toast-message').textContent = message;
   $('#toast-icon').innerHTML = icon(error ? 'help-circle' : 'check');
@@ -598,6 +601,7 @@ $('#coordinate-form').onsubmit = (event) => { event.preventDefault(); selectPlac
 
 function setView(view) {
   currentView = view;
+  visited.push(view);
   renderView();
   renderSaved();
   paintIcons();
@@ -666,6 +670,10 @@ $('#search-input').onkeydown = (event) => { if (event.key === 'Escape') { $('#se
 $('#search-results').onkeydown = (event) => { const buttons = [...document.querySelectorAll('.search-result')]; const index = buttons.indexOf(document.activeElement); if (event.key === 'ArrowDown') { event.preventDefault(); buttons[Math.min(index + 1, buttons.length - 1)]?.focus(); } if (event.key === 'ArrowUp') { event.preventDefault(); if (index <= 0) $('#search-input').focus(); else buttons[index - 1]?.focus(); } if (event.key === 'Escape') { $('#search-results').hidden = true; $('#search-input').focus(); } };
 document.addEventListener('pointerdown', (event) => { if (!event.target.closest('.search-wrapper')) $('#search-results').hidden = true; });
 document.addEventListener('keydown', (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) { event.preventDefault(); $('#search-input').focus(); $('#search-input').select(); } });
+// "Report a Bug". The report names the last pages and dialogs that were open, never a place.
+const visited = ['map'];
+document.querySelectorAll('dialog').forEach((dialog) => dialog.addEventListener('toggle', (event) => { if (event.newState === 'open') visited.push(dialog.id.replace('-dialog', '')); }));
+PublikReport.mount({ before: '#settings-button', pages: () => visited, colors: { bg: '#f8f9fb', surface: 'var(--fill)', text: 'var(--text)', muted: 'var(--secondary)', line: 'var(--line)', warn: 'var(--red)' } });
 const resizeObserver = new ResizeObserver(() => map.invalidateSize());
 resizeObserver.observe($('.map-workspace'));
 api.onState(acceptState);

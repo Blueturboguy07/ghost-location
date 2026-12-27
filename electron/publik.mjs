@@ -26,7 +26,9 @@ export const APP_SLUG = "ghost";
 export const APP_VERSION = packageVersion();
 /** false: the app calls no model. It still signs in and counts users; it stores no choice. */
 export const USES_AI = false;
-const ORIGIN = process.env.PUBLIK_ORIGIN || "https://publikhq.com"; // PUBLIK_ORIGIN: tests only
+/** PUBLIK_ORIGIN is for tests only: it counts only for a server on this computer, so the key cannot go to another one. */
+export const testOrigin = value => (/^http:\/\/127\.0\.0\.1:\d+$/.test(value ?? "") ? value : undefined);
+const ORIGIN = testOrigin(process.env.PUBLIK_ORIGIN) ?? "https://publikhq.com";
 export const DEFAULT_BASE_URL = `${ORIGIN}/api/v1`;
 /** Ask for a tier, never a vendor model name. */
 export const MODELS = { fast: "publik-fast", balanced: "publik-balanced", smart: "publik-smart" };
