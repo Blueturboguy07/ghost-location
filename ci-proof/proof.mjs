@@ -18,11 +18,12 @@ const stage = async (name, run) => { console.log(`\n== ${name}`); try { await ru
 
 // ---- a local publik ----
 const KEY = 'pk_live_ghostproof000_00000000000000000000000000000000';
-const publik = { claimed: false, reply: null, reports: [] };
+const publik = { claimed: false, reply: null, reports: [], wallets: 0 };
 const server = http.createServer(async (req, res) => {
   const chunks = []; for await (const c of req) chunks.push(c);
   const body = Buffer.concat(chunks), json = (code, data) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(data));
   if (req.url === '/api/v1/installs') return json(201, { key: KEY, install_id: JSON.parse(body).install_id, claim_url: `${origin}/claim/x`, claim_state: 'anonymous' });
+  if (req.url === '/api/v1/wallet') publik.wallets++;
   if (req.url === '/api/v1/wallet') return json(200, { claim_state: publik.claimed ? 'claimed' : 'anonymous', claim_url: publik.claimed ? null : `${origin}/claim/x`, account: publik.claimed ? { handle: 'ci' } : null, plan: { kind: 'none', label: null }, balance_micros: 0 });
   if (req.url === '/api/report') {
     const form = await new Response(body, { headers: { 'content-type': req.headers['content-type'] } }).formData();
@@ -42,6 +43,9 @@ const origin = `http://127.0.0.1:${server.address().port}`;
 const ps = (...a) => { const r = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(here, 'desk.ps1'), ...a.map(String)], { encoding: 'utf8', timeout: 90000 }); if (r.status !== 0) say(`desk.ps1 ${a[0]}: ${(r.stderr ?? '').slice(0, 300)}`); return (r.stdout ?? '').trim(); };
 const osa = (...lines) => { const r = spawnSync('osascript', lines.flatMap(l => ['-e', l]), { encoding: 'utf8', timeout: 30000 }); if (r.status !== 0) say(`osascript: ${(r.stderr ?? '').trim().slice(0, 200)}`); return r.status === 0 ? r.stdout.trim() || 'ok' : null; };
 const shot = async name => { await sleep(700); const file = path.join(out, `${name}.png`); if (win) ps('shot', file); else spawnSync('screencapture', ['-x', file]); console.log(`PICTURE ${name}`); };
+const where = item => { const r = osa(`tell application "System Events" to get {position, size} of ${item}`)?.split(',').map(Number); return r?.length === 4 && r.every(Number.isFinite) ? [r[0] + r[2] / 2, r[1] + r[3] / 2] : null; };
+const macClick = ([x, y], right) => spawnSync(path.join(here, 'click'), [String(x), String(y), ...(right ? ['right'] : [])]);
+const prompts = () => { for (const [app, name] of [['UserNotificationCenter', 'Don\u2019t Allow'], ['universalAccessAuthWarn', 'Deny']]) { const at = where(`button "${name}" of window 1 of process "${app}"`); if (at) macClick(at); } };
 const osClick = (x, y) => { if (win) ps('click', Math.round(x), Math.round(y)); else spawnSync(path.join(here, 'click'), [String(x), String(y)]); };
 
 // ---- the app ----
@@ -143,13 +147,14 @@ await stage('2 main window', async () => {
   await page.reload(); await page.locator('.titlebar').waitFor(); await sleep(3000);
   const policy = await page.evaluate(async () => (await fetch('ghost://app/index.html')).headers.get('content-security-policy')); say(`CSP: ${policy}`);
   check(/script-src 'self';/.test(policy) && /connect-src 'self';/.test(policy), 'the CSP has no new address and no new permission');
+  if (!win) { await sleep(1000); prompts(); await sleep(500); }
   const resize = (w, h) => ghost.evaluate(({ BrowserWindow }, [w, h]) => { const x = BrowserWindow.getAllWindows()[0]; x.unmaximize(); x.setSize(w, h); x.setPosition(60, 40); x.focus(); }, [w, h]);
   for (const [w, h] of [[960, 680], [1280, 800], [1440, 940]]) {
     await resize(w, h); await sleep(1200);
     const l = await look(page), o = l.others; say(`main ${w}x${h}: ${JSON.stringify(l)}`);
     check(l.hit && l.bug.r - l.bug.l === 32 && o['#help-button'].r <= l.bug.l && l.bug.r <= o['#settings-button'].l && o['.wordmark'].r < o['#saved-nav-button'].l && o['#settings-button'].r <= (l.freeRight ?? l.size[0]) && !Object.values(o).some(b => cover(b, l.bug)),
       `main ${w}x${h}: 32 x 32, directly left of Settings, over nothing${win ? `, left of the Windows buttons (they start at ${l.freeRight})` : ''}`);
-    await shot(`main-${w}x${h}`);
+    await shot(`main-${w}x${h}`); if (!win) await page.screenshot({ path: path.join(out, `page-${w}x${h}.png`) });
   }
   await ghost.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize()); await shot('main-maximized');
   await resize(960, 680); await sleep(1000);
@@ -157,6 +162,8 @@ await stage('2 main window', async () => {
   if (!check(await isOpen(page), 'main 960x680: a real mouse click in the title bar opens the page')) await button(page).click();
   await shot('main-report-open');
   await page.keyboard.press('Escape'); check(await closed(page), 'Escape closes the page');
+  const again = await page.evaluate(() => { const open = () => [...document.querySelectorAll('publik-report')].some(h => h.shadowRoot.querySelector('dialog[open]')); PublikReport.openReport(); const a = open(); [...document.querySelectorAll('publik-report')].map(h => h.shadowRoot.querySelector('dialog')).find(Boolean).close(); PublikReport.openReport(); return [a, open()]; });
+  check(again.join() === 'true,true', `the page opens again at once after Escape ${again}`); await page.keyboard.press('Escape'); await sleep(300);
   // Keyboard only: from Setup, one Tab goes to the bug button, Enter opens the page.
   await page.locator('#help-button').focus(); await page.keyboard.press('Tab');
   check(await page.evaluate(() => document.activeElement.localName) === 'publik-report', 'Tab reaches the button after Setup'); await shot('main-focus');
@@ -199,13 +206,14 @@ await stage('2 main window', async () => {
   if (!win) {
     check(menus.dock?.join() === 'Report a Bug', `Dock menu: ${menus.dock}`);
     await ghost.evaluate(({ app }) => app.dock.getMenu().items[0].click()); check(await isOpen(page), 'the Dock menu item opens the page'); await page.keyboard.press('Escape');
-    // With the real mouse way: the menu bar and the Dock of macOS.
-    osa('tell application "System Events" to tell process "Ghost"', 'set frontmost to true', 'ignoring application responses', 'click menu bar item "Help" of menu bar 1', 'end ignoring', 'end tell'); await sleep(1500); await shot('mac-help-menu');
-    const real = osa('tell application "System Events" to tell process "Ghost" to click menu item "Report a Bug" of menu 1 of menu bar item "Help" of menu bar 1');
-    if (real) { check(await isOpen(page), 'macOS menu bar > Help > Report a Bug opens the page'); await page.keyboard.press('Escape'); }
-    osa('ignoring application responses', 'tell application "System Events" to tell process "Dock" to perform action "AXShowMenu" of UI element "Ghost" of list 1', 'end ignoring'); await sleep(2000); await shot('mac-dock-menu');
-    const dock = osa('tell application "System Events" to tell process "Dock" to click menu item "Report a Bug" of menu 1 of UI element "Ghost" of list 1');
-    if (dock) { check(await isOpen(page), 'macOS Dock > Ghost > Report a Bug opens the page'); await page.keyboard.press('Escape'); } else spawnSync('osascript', ['-e', 'tell application "System Events" to key code 53']);
+    // With the real mouse: the menu bar and the Dock of macOS.
+    await sleep(1000); prompts();
+    for (const [name, item, right] of [['Help menu', 'menu bar item "Help" of menu bar 1 of process "Ghost"', ''], ['Dock menu', 'UI element "Ghost" of list 1 of process "Dock"', 'right']]) {
+      const at = where(item); say(`macOS ${name}: ${at}`); if (!at) { check(false, `macOS ${name}: not found`); continue; }
+      macClick(at, right); await sleep(1500); await shot(right ? 'mac-dock-menu' : 'mac-help-menu');
+      const entry = where(`menu item "Report a Bug" of menu 1 of ${item}`); say(`its item: ${entry}`);
+      if (entry) macClick(entry); check(entry && await isOpen(page), `macOS ${name}, with real mouse clicks: Report a Bug opens the page`); await page.keyboard.press('Escape'); await sleep(500);
+    }
   }
   await ghost.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize()); await sleep(1500);
   if (win) {
@@ -216,8 +224,8 @@ await stage('2 main window', async () => {
     console.log('\n== 4 Windows taskbar'); say(ps('ids'));
     const mine = ps('find', '*Ghost*', 'Shell_TrayWnd', 'right'); say(`taskbar button: ${mine}`); await sleep(3000); await shot('win-taskbar-menu');
     if (mine === 'none') say(ps('taskbar').slice(0, 3000));
-    const [bx, by, bw] = mine.split(' | ').at(-1).split(',').map(Number), task = ps('scan', 'Report a Bug', bx + bw / 2, `${by - 420}-${by}`); say(`task in the menu: ${task}`);
-    check(task !== 'none' && await isOpen(page, 15000), 'taskbar > right click > Report a Bug opens the page'); await shot('win-taskbar-after'); await page.keyboard.press('Escape');
+    const [bx, by, bw] = mine.split(' | ').at(-1).split(',').map(Number), seen = await isOpen(page, 500); ps('click', bx + bw / 2, by - 133);
+    check(!seen && await isOpen(page, 15000), 'taskbar > right click > Report a Bug, with real mouse clicks, opens the page'); await shot('win-taskbar-after'); await page.keyboard.press('Escape');
     ps('keys', '%h'); await shot('win-help-menu'); ps('keys', '{ESC}{ESC}');
   } else {
     await ghost.evaluate(({ app }) => app.dock.getMenu().items[0].click()); check(await isOpen(page), 'Dock menu with a minimized window opens the page');
@@ -228,7 +236,10 @@ await stage('2 main window', async () => {
 
 await stage('5 closed app, signed in', async () => {
   const ghost = await launch('--report-a-bug'), page = await mainPage(ghost);
-  check(await isOpen(page, 20000), 'a start with --report-a-bug opens the page in the main window'); await shot('closed-start');
+  check(await isOpen(page, 20000), 'a start with --report-a-bug opens the page in the main window'); await sleep(5000); if (!win) prompts(); await shot('closed-start');
+  const top = () => page.evaluate(() => document.elementFromPoint(innerWidth / 2, innerHeight / 2).localName); say(`welcome dialog open: ${await page.locator('#onboarding-dialog[open]').count()} (this person finished it before)`);
+  check(await top() === 'publik-report', 'the page is on top'); await text(page).fill('Text at the start'); if (!await page.locator('#onboarding-dialog[open]').count()) await page.evaluate(() => document.querySelector('#onboarding-dialog').showModal()); await sleep(500);
+  check(await top() === 'publik-report' && await text(page).inputValue() === 'Text at the start', 'the page stays above a dialog that Ghost opens, the text is there');
   await page.keyboard.press('Escape'); await sleep(3000); check(!(await dialog(page).count()), 'it opens once');
   await stop(ghost);
 });
@@ -243,7 +254,12 @@ if (win) await stage('7 Start menu, app closed', async () => {
   publik.claimed = true; publik.reports.length = 0;
   for (const name of ['PUBLIK_ORIGIN', 'PUBLIK_APP_TOKEN', 'PUBLIK_UPDATES', 'DO_NOT_TRACK']) ps('env', name, env[name]);
   await sleep(3000);
-  ps('keys', '^{ESC}'); await sleep(2500); ps('keys', 'Ghost'); await sleep(5000); await shot('win-start-menu');
+  ps('keys', '^{ESC}'); await sleep(2500); ps('keys', 'Ghost'); await sleep(5000); ps('click', 1030, 797); await sleep(2500); ps('keys', '{ESC}'); await sleep(1500);
+  const wallets = publik.wallets, pin = ps('find', '*Ghost*', 'Shell_TrayWnd', 'right'); say(`pinned icon of the closed app: ${pin}`); await sleep(3000); await shot('win-pinned-menu');
+  if (pin !== 'none') { const [x, y, w] = pin.split(' | ').at(-1).split(',').map(Number); ps('click', x + w / 2, y - 101); }
+  for (let i = 0; i < 40 && publik.wallets === wallets; i++) await sleep(500);
+  check(publik.wallets > wallets, 'pinned icon > right click > Report a Bug starts the closed app'); await sleep(8000); await shot('win-pinned-after');
+}); if (false) await stage('8', async () => { ps('keys', '^{ESC}'); await sleep(2500); ps('keys', 'Ghost'); await sleep(5000); await shot('win-start-menu');
   const task = ps('scan', 'Report a Bug', 1008, '560-1010'); say(`task of the closed app: ${task}`);
   check(task !== 'none', 'Start menu, app closed: "Report a Bug" is there (the pinned icon has the same list)');
   await sleep(15000); await shot('win-start-menu-after');
