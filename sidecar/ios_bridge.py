@@ -11,6 +11,8 @@ import importlib.metadata
 import json
 import logging
 import math
+import os
+from pathlib import Path
 import plistlib
 import re
 import sys
@@ -25,7 +27,7 @@ sys.stdout = sys.stderr
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
 
 from packaging.version import Version
-from pymobiledevice3 import usbmux
+from pymobiledevice3 import common, usbmux
 from pymobiledevice3.exceptions import AlreadyMountedError, NoSuchBuildIdentityError
 from pymobiledevice3.lockdown import create_using_usbmux, get_mobdev2_lockdowns
 from pymobiledevice3.remote import userspace_tunnel
@@ -43,7 +45,26 @@ def emit(value):
     PROTOCOL_OUT.flush()
 
 
+def permission_repair(error):
+    """Words for a pymobiledevice3 folder that this account cannot use (a sudo run leaves it to root)."""
+    if not isinstance(error.filename, str):
+        return None
+    path, folder, home = Path(error.filename), common._HOMEFOLDER, Path.home()
+    # A fresh install may fail on a parent below home, for example a root-owned ~/.local.
+    if not (path.is_relative_to(folder) or (path != home and path.is_relative_to(home) and folder.is_relative_to(path))):
+        return None
+    while not os.path.exists(folder) and folder.parent != home:
+        folder = folder.parent
+    if sys.platform == "win32":
+        return (f"Ghost has no permission to use the folder {folder}. Open its Properties → Security, "
+                "give your Windows account Full control, then try again.")
+    return (f"Ghost has no permission to use the folder {folder}. Open Terminal, run "
+            f'sudo chown -R "$(whoami)" "{folder}" and then try again.')
+
+
 def explain(error):
+    if isinstance(error, PermissionError) and (repair := permission_repair(error)):
+        return repair
     name = type(error).__name__
     if "Usbmuxd" in name:
         return "Apple USB services are unavailable. On Windows, install iTunes and reconnect the cable."

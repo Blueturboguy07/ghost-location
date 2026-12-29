@@ -227,7 +227,8 @@ function notify(message, error = false) {
   $('#toast').classList.toggle('error', error);
   $('#toast').hidden = false;
   paintIcons();
-  toastTimer = setTimeout(() => { $('#toast').hidden = true; }, error ? 12000 : 4500);
+  // A message with a Terminal command stays until the person closes it.
+  if (!/\bsudo\b/.test(message)) toastTimer = setTimeout(() => { $('#toast').hidden = true; }, error ? 12000 : 4500);
 }
 
 function acceptState(next) {
