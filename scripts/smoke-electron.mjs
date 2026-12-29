@@ -71,7 +71,11 @@ try {
   assert.match(await page.locator('#onboarding-content').textContent(), /Developer Mode/);
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(output, 'ghost-onboarding-guide.png') });
-  await page.getByRole('button', { name: 'Continue to map', exact: true }).click();
+  await page.locator('#onboarding-finish').click();
+  await page.getByRole('heading', { name: 'Found a bug? Have an idea?' }).waitFor();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: path.join(output, 'ghost-onboarding-feedback.png') });
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.locator('#onboarding-dialog').waitFor({ state: 'hidden' });
   await pollState(page, s => s.preferences.onboardingComplete === true && s.preferences.hostPlatform === 'mac' && s.preferences.phonePlatform === 'ios');
 
