@@ -47,7 +47,7 @@ def emit(value):
 
 def permission_repair(error):
     """Words for a pymobiledevice3 folder that this account cannot use (a sudo run leaves it to root)."""
-    if not error.filename:
+    if not isinstance(error.filename, str):
         return None
     path, folder, home = Path(error.filename), common._HOMEFOLDER, Path.home()
     # A fresh install may fail on a parent below home, for example a root-owned ~/.local.
