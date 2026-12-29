@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.16
+
+- When a folder of the iPhone tools belongs to the admin user, Ghost now says which folder it is and gives you the command that repairs it. Before, you only saw "PermissionError".
+
 ## 0.1.15
 
 **New** - Report a Bug: the button at the top right and on the app's icon opens a page that goes to the people who build the app.
