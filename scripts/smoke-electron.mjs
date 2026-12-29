@@ -71,7 +71,7 @@ try {
   assert.match(await page.locator('#onboarding-content').textContent(), /Developer Mode/);
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(output, 'ghost-onboarding-guide.png') });
-  await page.locator('#onboarding-finish').click();
+  await page.getByRole('button', { name: 'Continue to map', exact: true }).click();
   await page.getByRole('heading', { name: 'Found a bug? Have an idea?' }).waitFor();
   await page.waitForTimeout(250);
   await page.screenshot({ path: path.join(output, 'ghost-onboarding-feedback.png') });

@@ -26,7 +26,7 @@ The installer includes ADB, the iPhone runtime, and the Android location helper.
 
 ## Choose your configuration
 
-On first launch, choose your computer and phone, complete the matching checklist, and select **Continue to map**. **Setup** in the toolbar opens the checklist again. The checklist is guidance; the connected phone must also appear as **Ready** before starting a location session.
+On first launch, choose your computer and phone, complete the matching checklist, and select **Continue to map**. The first time, one more page shows where to send a bug or an idea: select **Continue**. **Setup** in the toolbar opens the checklist again. The checklist is guidance; the connected phone must also appear as **Ready** before starting a location session.
 
 Use one unlocked phone and a USB cable that carries data. Keep the computer online for the first preparation. Charging alone does not confirm a data connection.
 
