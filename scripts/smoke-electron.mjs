@@ -1,6 +1,7 @@
 import { _electron } from 'playwright';
 import electronPath from 'electron';
 import { mkdir, mkdtemp, realpath } from 'node:fs/promises';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -14,6 +15,23 @@ await mkdir(output, { recursive: true });
 const userData = await mkdtemp(path.join(tmpdir(), 'ghost-smoke-'));
 const env = { ...process.env, GHOST_TEST_DATA: userData };
 delete env.ELECTRON_RUN_AS_NODE;
+// A packaged Ghost opens with Sign in with publik. This fake publik on this computer says "signed in", so no
+// request goes to publikhq.com, and the fake key stays in a temporary folder. A run from source has no sign-in.
+let publik;
+if (process.env.GHOST_SMOKE_EXECUTABLE) {
+  publik = http.createServer((request, response) => {
+    const body = request.url === '/api/v1/installs'
+      ? { key: 'pk_live_ghostsmoke000_00000000000000000000000000000000', claim_state: 'claimed' }
+      : request.url === '/api/v1/wallet' ? { claim_state: 'claimed', claim_url: null, account: { handle: 'ci' }, plan: { kind: 'none', label: null }, balance_micros: 0, linked_at: null } : null;
+    response.writeHead(body ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(body ?? {}));
+  });
+  await new Promise(resolve => publik.listen(0, '127.0.0.1', resolve));
+  const home = await mkdtemp(path.join(tmpdir(), 'ghost-smoke-home-'));
+  for (const dir of ['AppData/Local', '.config', 'Library/Application Support']) await mkdir(path.join(home, dir), { recursive: true });
+  Object.assign(env, { PUBLIK_ORIGIN: `http://127.0.0.1:${publik.address().port}`, PUBLIK_APP_TOKEN: 'pat_smoke', PUBLIK_UPDATES: '0', DO_NOT_TRACK: '1',
+    LOCALAPPDATA: path.join(home, 'AppData', 'Local'), XDG_CONFIG_HOME: path.join(home, '.config'), ...(process.platform === 'win32' ? {} : { HOME: home }) });
+  delete env.PUBLIK_API_KEY;
+}
 const executablePath = process.env.GHOST_SMOKE_EXECUTABLE || electronPath;
 const args = [...(process.env.GHOST_SMOKE_EXECUTABLE ? [] : [root]), `--user-data-dir=${userData}`];
 const application = await _electron.launch({ executablePath, args, cwd: root, env, timeout: 30000 });
@@ -38,7 +56,8 @@ try {
   console.log(`Native bridge ready. USB phones found: ${initial.devices.length}.`);
   console.log(`iPhone runtime: ${initial.runtime.ios.available}; Android runtime: ${initial.runtime.android.available}.`);
   if (process.env.GHOST_SMOKE_EXECUTABLE) {
-    assert.equal(initial.runtime.ios.available, true, initial.runtime.ios.message);
+    // Windows without iTunes or Apple Devices: the bundled iPhone support runs, and it says that the Apple service is missing.
+    assert.ok(initial.runtime.ios.available || /Apple USB services are unavailable/.test(initial.runtime.ios.message), initial.runtime.ios.message);
     assert.equal(initial.runtime.android.available, true, initial.runtime.android.message);
   }
 
@@ -154,5 +173,8 @@ try {
   await application.windows()[0]?.screenshot({ path: path.join(output, 'ghost-smoke-failure.png') }).catch(() => {});
   throw error;
 } finally {
-  await application.close();
+  // The adb server that a packaged Ghost starts keeps running and holds the output of the app: close() can wait forever.
+  await Promise.race([application.close(), new Promise(resolve => setTimeout(resolve, 15000))]);
+  publik?.close();
 }
+process.exit(0);
