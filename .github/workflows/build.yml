@@ -1,11 +1,10 @@
 name: Build native desktop installers
 
 on:
+  # Only main: a branch with a pull request must not build two times for one commit.
+  # By hand for another branch: gh workflow run build.yml --ref <branch>
   push:
-    # publik-build.yml builds the telemetry/** branches and the signin-gate branch.
-    branches-ignore:
-      - 'telemetry/**'
-      - 'signin-gate'
+    branches: [main]
     tags:
       - '**'
       - '!v*-updtest*' # v0.0.0-updtest.* tags belong to updater-proof.yml test runs
@@ -75,6 +74,11 @@ jobs:
           GHOST_BUILD_PYTHON: ${{ steps.python.outputs.python-path }}
       - name: Test adapters and sidecar
         run: npm test
+      - name: Test the Python bridge
+        shell: bash
+        run: |
+          python="$(ls sidecar/.venv/bin/python sidecar/.venv/Scripts/python.exe 2>/dev/null || true)"
+          "$python" -m unittest discover -s sidecar -v
       - name: Build unsigned installers without publishing
         run: npm run dist -- --publish never --${{ matrix.arch }}
       - name: Upload installer artifacts
