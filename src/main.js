@@ -92,6 +92,7 @@ let surveyHost = detectedHost;
 let surveyPhone = null;
 let onboardingStep = 'survey';
 let onboardingShown = false;
+let firstSetup = false; // the first setup has one more page: where to send feedback
 const onboardingChecks = new Set();
 let pending = false;
 let pendingAction = null;
@@ -459,12 +460,17 @@ function renderSetup() {
 }
 
 function renderOnboarding() {
-  $('#onboarding-progress').textContent = onboardingStep === 'survey' ? '1 of 2' : '2 of 2';
+  $('#onboarding-progress').textContent = `${['survey', 'guide', 'feedback'].indexOf(onboardingStep) + 1} of ${firstSetup ? 3 : 2}`;
   if (onboardingStep === 'survey') {
     setContent('#onboarding-content', `<div class="onboarding-copy"><span class="eyebrow">Welcome to Ghost</span><h1 id="onboarding-title">Let’s set up your devices.</h1><p>Choose your computer and phone. Ghost will show the USB setup for that combination. For wireless setup, choose Connection → Wi-Fi on the map.</p></div><div class="survey-group"><h2>This computer</h2><div class="choice-grid"><button class="choice-card" data-survey-host="mac" aria-pressed="${surveyHost === 'mac'}">${icon('laptop')}<span><strong>Mac</strong><small>macOS</small></span>${icon('check', 'choice-check')}</button><button class="choice-card" data-survey-host="windows" aria-pressed="${surveyHost === 'windows'}">${icon('monitor')}<span><strong>Windows PC</strong><small>Windows 10 or 11</small></span>${icon('check', 'choice-check')}</button></div></div><div class="survey-group"><h2>Your phone</h2><div class="choice-grid"><button class="choice-card" data-survey-phone="ios" aria-pressed="${surveyPhone === 'ios'}">${icon('smartphone')}<span><strong>iPhone</strong><small>iOS 17.4 or later</small></span>${icon('check', 'choice-check')}</button><button class="choice-card" data-survey-phone="android" aria-pressed="${surveyPhone === 'android'}">${icon('smartphone')}<span><strong>Android</strong><small>Android 8 or later</small></span>${icon('check', 'choice-check')}</button></div></div><div class="onboarding-actions"><span>Your choices stay on this computer.</span><button id="onboarding-next" class="primary-button inline" ${!surveyHost || !surveyPhone ? 'disabled' : ''}><span>Continue</span>${icon('arrow-right')}</button></div>`);
     document.querySelectorAll('[data-survey-host]').forEach((button) => { button.onclick = () => { surveyHost = button.dataset.surveyHost; renderOnboarding(); paintIcons(); }; });
     document.querySelectorAll('[data-survey-phone]').forEach((button) => { button.onclick = () => { surveyPhone = button.dataset.surveyPhone; renderOnboarding(); paintIcons(); }; });
     $('#onboarding-next').onclick = () => { if (surveyHost && surveyPhone) { onboardingStep = 'guide'; onboardingChecks.clear(); renderOnboarding(); paintIcons(); } };
+  } else if (onboardingStep === 'feedback') {
+    const words = PublikReport.stepWords();
+    if (setContent('#onboarding-content', `<div class="onboarding-copy feedback-copy"><span id="feedback-picture" class="feedback-picture"></span><h1 id="onboarding-title">${esc(words.title)}</h1><p>${esc(words.text)}</p><p><strong>${esc(words.reply)}</strong></p></div><div class="onboarding-actions"><button id="onboarding-feedback" class="secondary-button">${esc(words.send)}</button><button id="onboarding-done" class="primary-button inline"><span>Continue</span>${icon('arrow-right')}</button></div>`)) $('#feedback-picture').append(PublikReport.icon(32));
+    $('#onboarding-done').onclick = () => $('#onboarding-dialog').close();
+    $('#onboarding-feedback').onclick = () => { $('#onboarding-dialog').close(); PublikReport.openReport(); };
   } else {
     const guide = guideFor(surveyHost, surveyPhone);
     const matching = state.devices.filter((device) => device.platform === surveyPhone && device.state !== 'offline');
@@ -474,7 +480,10 @@ function renderOnboarding() {
     $('#onboarding-scan').onclick = async () => { const result = await runOperation(() => api.scanDevices()); if (result && !result.devices.some((device) => device.platform === surveyPhone && device.state !== 'offline')) $('#onboarding-detection').innerHTML = `${icon('help-circle')} No ${platformName(surveyPhone)} found. Check the cable, unlock the phone, and accept its prompt.`; paintIcons(); };
     $('#onboarding-finish').onclick = async () => {
       const result = await runOperation(() => api.updatePreferences({ onboardingComplete: true, hostPlatform: surveyHost, phonePlatform: surveyPhone }));
-      if (result) { setupHost = surveyHost; setupPlatform = surveyPhone; $('#onboarding-dialog').close(); }
+      if (!result) return;
+      setupHost = surveyHost; setupPlatform = surveyPhone;
+      if (!firstSetup) { $('#onboarding-dialog').close(); return; }
+      onboardingStep = 'feedback'; renderOnboarding(); paintIcons(); $('#onboarding-done').focus();
     };
   }
 }
@@ -527,6 +536,7 @@ function openOnboarding() {
   surveyHost = state.preferences.hostPlatform || detectedHost;
   surveyPhone = state.preferences.phonePlatform || state.devices[0]?.platform || null;
   onboardingStep = 'survey';
+  firstSetup = state.preferences.onboardingComplete !== true;
   onboardingChecks.clear();
   if ($('#setup-dialog').open) $('#setup-dialog').close();
   renderOnboarding();
@@ -617,6 +627,7 @@ document.querySelectorAll('dialog').forEach((dialog) => dialog.addEventListener(
   if (event.target === dialog) { const bounds = dialog.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close(); }
 }));
 $('#onboarding-dialog').addEventListener('cancel', (event) => { if (state.preferences.onboardingComplete !== true) event.preventDefault(); });
+$('#onboarding-dialog').addEventListener('close', () => { if (onboardingStep === 'feedback') PublikReport.stepSeen(); });
 
 $('#connection-options').onclick = () => {
   $('#wifi-phone').value = setupPlatform || 'ios';
@@ -674,7 +685,9 @@ document.addEventListener('keydown', (event) => { if ((event.metaKey || event.ct
 // "Report a Bug". The report names the last pages and dialogs that were open, never a place.
 const visited = ['map'];
 document.querySelectorAll('dialog').forEach((dialog) => dialog.addEventListener('toggle', (event) => { if (event.newState === 'open') visited.push(dialog.id.replace('-dialog', '')); }));
-PublikReport.mount({ before: '#settings-button', pages: () => visited, colors: { bg: '#f8f9fb', surface: 'var(--fill)', text: 'var(--text)', muted: 'var(--secondary)', line: 'var(--line)', warn: 'var(--red)' } });
+PublikReport.mount({ app: 'Ghost', before: '#settings-button', pages: () => visited, colors: { bg: '#f8f9fb', surface: 'var(--fill)', text: 'var(--text)', muted: 'var(--secondary)', line: 'var(--line)', warn: 'var(--red)' } });
+// "Found a bug? Have an idea?" is the last page of the first setup. People who have Ghost already see it one time on the map, never during a location session.
+PublikReport.step({ ready: () => state.preferences.onboardingComplete === true && !pending && !state.busy && !state.session });
 const resizeObserver = new ResizeObserver(() => map.invalidateSize());
 resizeObserver.observe($('.map-workspace'));
 api.onState(acceptState);

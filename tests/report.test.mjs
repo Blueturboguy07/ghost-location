@@ -61,6 +61,19 @@ test('the serial number of an Android phone does not go into the report', async 
   assert.match(read('src/main.js'), /PublikReport\.note\(noDeviceIds\(message\)\)/);
 });
 
+test('the step "Found a bug? Have an idea?" is the last page of the first setup, and people who have Ghost already see it on the map', async () => {
+  await import('../electron/publik-report.js');
+  const { stepWords, mount } = globalThis.PublikReport;
+  mount({ app: 'Ghost', target: null });
+  const words = stepWords();
+  assert.equal(words.title, 'Found a bug? Have an idea?');
+  assert.equal(words.text, 'Press this button at the top right at any time. Tell us what is broken, what you miss, or what you think of Ghost.');
+  assert.equal(words.reply, 'Leave your email, and we will respond to you within 24 hours.');
+  const main = read('src/main.js');
+  assert.match(main, /onboardingStep === 'feedback'\) PublikReport\.stepSeen\(\)/);
+  assert.match(main, /PublikReport\.step\(\{ ready: .*onboardingComplete === true.*!state\.session/);
+});
+
 test('PUBLIK_ORIGIN counts only for a test server on this computer', () => {
   assert.equal(testOrigin('http://127.0.0.1:8812'), 'http://127.0.0.1:8812');
   for (const bad of [undefined, '', 'https://evil.example', 'http://127.0.0.1:1@evil.example', 'http://127.0.0.1:1.evil.example', 'http://localhost:8812']) {

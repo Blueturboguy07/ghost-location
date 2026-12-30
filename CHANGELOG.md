@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.17
+
+- One new page after the setup shows where to send a bug or an idea. People who have Ghost already see it one time.
+- Report a Bug: leave your email, and we will respond to you within 24 hours.
+
 ## 0.1.16
 
 - When a folder of the iPhone tools belongs to the admin user, Ghost now says which folder it is and gives you the command that repairs it. Before, you only saw "PermissionError".

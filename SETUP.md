@@ -4,13 +4,13 @@ Ghost runs on your computer and sends simulated locations to a phone over a USB 
 
 ## Download and open
 
-Download **Ghost 0.1.16** from [GitHub Releases](https://github.com/Blueturboguy07/ghost-location/releases/tag/v0.1.16) or use the [Publik installation guide](https://publikhq.com/ghost/install).
+Download **Ghost 0.1.17** from [GitHub Releases](https://github.com/Blueturboguy07/ghost-location/releases/tag/v0.1.17) or use the [Publik installation guide](https://publikhq.com/ghost/install).
 
 | Your computer | Download |
 | --- | --- |
-| Mac with an Apple chip (M1 or newer) | `Ghost-0.1.16-mac-arm64.dmg` |
-| Mac with an Intel processor | `Ghost-0.1.16-mac-x64.dmg` |
-| Windows PC with an Intel/AMD 64-bit processor | `Ghost-0.1.16-win-x64.exe` |
+| Mac with an Apple chip (M1 or newer) | `Ghost-0.1.17-mac-arm64.dmg` |
+| Mac with an Intel processor | `Ghost-0.1.17-mac-x64.dmg` |
+| Windows PC with an Intel/AMD 64-bit processor | `Ghost-0.1.17-win-x64.exe` |
 
 On Mac, **Apple menu → About This Mac** identifies the chip. On Windows, look at **Settings → System → About → System type**. Windows ARM and Linux are not release targets. Native builds are checked on macOS 15 and Windows Server 2025; other OS versions have not been rehearsed.
 
@@ -26,7 +26,7 @@ The installer includes ADB, the iPhone runtime, and the Android location helper.
 
 ## Choose your configuration
 
-On first launch, choose your computer and phone, complete the matching checklist, and select **Continue to map**. **Setup** in the toolbar opens the checklist again. The checklist is guidance; the connected phone must also appear as **Ready** before starting a location session.
+On first launch, choose your computer and phone, complete the matching checklist, and select **Continue to map**. The first time, one more page shows where to send a bug or an idea: select **Continue**. **Setup** in the toolbar opens the checklist again. The checklist is guidance; the connected phone must also appear as **Ready** before starting a location session.
 
 Use one unlocked phone and a USB cable that carries data. Keep the computer online for the first preparation. Charging alone does not confirm a data connection.
 

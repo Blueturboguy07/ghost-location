@@ -287,6 +287,8 @@ dialog::backdrop { background: rgba(34,39,47,.25); backdrop-filter: blur(12px) s
 .onboarding-copy { max-width: 570px; margin-bottom: 25px; }
 .onboarding-copy h1 { margin: 0; font-size: 32px; line-height: 1.13; letter-spacing: -1px; }
 .onboarding-copy p { margin: 9px 0 0; color: var(--secondary); font-size: 14px; line-height: 1.5; }
+.feedback-copy p strong { color: var(--text); font-weight: 620; }
+.feedback-picture { width: 56px; height: 56px; margin-bottom: 20px; display: grid; place-items: center; border-radius: 50%; background: var(--fill); }
 .survey-group + .survey-group { margin-top: 21px; }
 .survey-group h2 { margin: 0 0 9px; font-size: 13px; font-weight: 650; }
 .choice-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
