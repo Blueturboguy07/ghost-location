@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from pymobiledevice3.exceptions import ConnectionTerminatedError
+
 import ios_bridge as bridge_module
 
 
@@ -370,6 +372,43 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             result = await bridge.dispatch("discover", {"connection": "wifi"})
         self.assertEqual(len(result), 1)
         self.assertEqual(lockdown.__aexit__.await_count, 2)
+
+    def wifi_phones(self, *udids):
+        phones = []
+        for udid in udids:
+            phone = AsyncMock()
+            phone.udid, phone.paired, phone.product_version = udid, True, "18.1"
+            phone.all_values = {"DeviceName": udid}
+            phone.__aenter__.return_value = phone
+            phone.__aexit__.return_value = None
+            phones.append(phone)
+        async def devices(**kwargs):
+            for phone in phones:
+                yield "192.168.1.20", phone
+        return phones, devices
+
+    async def test_wifi_discovery_keeps_other_phones_when_one_drops_off(self):
+        # The library reconnects once by itself, and reports a phone that stays away with any of these.
+        for error in (ConnectionTerminatedError(), ConnectionRefusedError(), TimeoutError()):
+            with self.subTest(type(error).__name__):
+                phones, devices = self.wifi_phones("first", "dropped", "last")
+                phones[1].get_developer_mode_status.side_effect = error
+                with patch.object(bridge_module, "get_mobdev2_lockdowns", devices):
+                    result = await bridge_module.Bridge().dispatch("discover", {"connection": "wifi"})
+                self.assertEqual([(item["serial"], item["state"]) for item in result],
+                                 [("first", "ready"), ("last", "ready")])
+                phones[1].__aexit__.assert_awaited_once()
+
+    async def test_wifi_discovery_limit_still_ends_the_scan(self):
+        phones, devices = self.wifi_phones("first", "silent", "last")
+        phones[1].get_developer_mode_status.side_effect = asyncio.Event().wait
+        limit = asyncio.timeout
+        with (patch.object(bridge_module, "get_mobdev2_lockdowns", devices),
+              patch.object(bridge_module.asyncio, "timeout", lambda _seconds: limit(0.05))):
+            result = await bridge_module.Bridge().dispatch("discover", {"connection": "wifi"})
+        self.assertEqual([item["serial"] for item in result], ["first"])
+        phones[1].__aexit__.assert_awaited_once()
+        phones[2].get_developer_mode_status.assert_not_awaited()
 
 
 if __name__ == "__main__":
