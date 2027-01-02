@@ -308,7 +308,12 @@ function renderDevices() {
   const device = selectedDevice || state.devices[0];
   const deviceStatus = { ready: 'Ready', 'setup-required': 'Setup needed', unauthorized: 'Trust this computer', offline: 'Disconnected' }[device.state] || 'Check connection';
   setContent('#device-area', `<div class="device-card ${device.state === 'ready' ? 'ready' : ''}"><div class="device-card-top">${icon('smartphone')}<div class="device-select-wrap"><label class="sr-only" for="device-select">Connected phone</label><select id="device-select">${state.devices.map((phone) => `<option value="${esc(phone.id)}" ${phone.id === selectedDeviceId ? 'selected' : ''}>${esc(phone.name || platformName(phone.platform))}</option>`).join('')}</select><span>${esc(platformName(device.platform))}${device.osVersion ? ` ${esc(device.osVersion)}` : ''} · ${device.connection === 'wifi' ? 'Wi-Fi' : 'USB'}</span></div>${icon('chevron-down')}</div><div class="device-card-state"><span class="status-dot"></span><span>${deviceStatus}</span>${device.state === 'ready' ? icon('check') : `<button id="prepare-device" class="text-button" ${pending ? 'disabled' : ''}>${device.state === 'setup-required' ? 'Prepare' : 'Help'} ${icon('arrow-right')}</button>`}</div></div>${device.detail ? `<p class="device-detail">${esc(device.detail)}</p>` : ''}`);
-  $('#device-select').onchange = (event) => { selectedDeviceId = event.target.value; render(); };
+  $('#device-select').onchange = (event) => {
+    selectedDeviceId = event.target.value;
+    event.target.blur(); // The card is not drawn again while its list has the focus.
+    render();
+    $('#device-select')?.focus();
+  };
   $('#device-select').onblur = () => { renderDevices(); paintIcons(); };
   if ($('#prepare-device')) $('#prepare-device').onclick = () => {
     if (device.state === 'setup-required') runOperation(() => api.prepareDevice(selectedDeviceId));
