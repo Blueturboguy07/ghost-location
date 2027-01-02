@@ -81,6 +81,19 @@ try {
   assert.deepEqual(await page.evaluate(() => window.ghostFixture.getCalls()), [], 'A heartbeat applied the preview target.');
   await originalNodes.dispose();
 
+  // The list keeps the focus after a choice. The card must show the chosen phone anyway, and keep the focus.
+  const other = { ...phone, id: 'android:renderer-fixture', serial: 'other', platform: 'android', name: 'Other fixture (no phone)', osVersion: '14', state: 'setup-required', detail: 'Install the location helper.' };
+  await page.evaluate(devices => window.ghostFixture.setState({ devices }), [phone, other]);
+  await page.locator('#search-input').focus();
+  for (const [chosen, words] of [[other, /Android 14 · USB.*Setup needed.*Install the location helper\./s], [phone, /iPhone 18\.0 · USB.*Ready/s]]) {
+    await page.locator('#device-select').focus();
+    await page.locator('#device-select').selectOption(chosen.id);
+    assert.match(await page.locator('#device-area').textContent(), words, `The card does not show ${chosen.name}.`);
+    assert.equal(await page.locator('#device-select').inputValue(), chosen.id);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'device-select', 'A choice took the focus from the list.');
+  }
+  await page.evaluate(devices => window.ghostFixture.setState({ devices }), [phone]);
+
   // Settings drafts must survive the same event stream without losing focus.
   await page.locator('#settings-button').click();
   await page.locator('#provider-url').fill('https://example.invalid/unfinished-draft');
