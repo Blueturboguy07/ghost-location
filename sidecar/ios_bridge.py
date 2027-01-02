@@ -150,10 +150,14 @@ class Bridge:
                 async with asyncio.timeout(8):
                     async with aclosing(get_mobdev2_lockdowns(only_paired=True, timeout=2)) as devices:
                         async for _address, lockdown in devices:
-                            async with lockdown:
-                                if lockdown.udid not in seen and lockdown.paired:
-                                    result.append(await self.describe(lockdown, "wifi"))
-                                    seen.add(lockdown.udid)
+                            # A phone can drop off after it answered. Leave it out, like one that never
+                            # answered, and keep the others. The limit above arrives as a cancellation,
+                            # which is not an Exception, so it still ends the scan.
+                            with suppress(Exception):
+                                async with lockdown:
+                                    if lockdown.udid not in seen and lockdown.paired:
+                                        result.append(await self.describe(lockdown, "wifi"))
+                                        seen.add(lockdown.udid)
             except TimeoutError:
                 pass
             return result
