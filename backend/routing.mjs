@@ -62,8 +62,9 @@ export class Router {
     let data;
     try {
       const response = await this.fetcher(url, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'GhostLocation/0.1.5', Accept: 'application/json' } });
-      if (!response.ok) throw new Error(`Routing service returned HTTP ${response.status}.`);
       const body = await response.text();
+      // OSRM answers HTTP 400 when a pin is not near a road or no road connects the pins. That is not a connection problem.
+      if (!response.ok && !/"code"\s*:\s*"(?:NoSegment|NoRoute)"/.test(body)) throw new Error(`Routing service returned HTTP ${response.status}.`);
       if (body.length > 8_000_000) throw new Error('Route is too large. Choose a shorter path.');
       data = JSON.parse(body);
     } catch (error) { throw new Error(`Could not plan the road route. Check your internet connection and try again. ${error.message}`); }

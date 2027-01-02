@@ -47,6 +47,11 @@ test('no-route, HTTP, malformed response and invalid stops fail without a straig
   const router = new Router({fetcher: () => assert.fail('Invalid stops reached the network')});
   for (const stops of [null, [], [plan.waypoints[0]], Array(13).fill(plan.waypoints[0]), [{latitude: 91, longitude: 0}, plan.waypoints[1]]]) await assert.rejects(router.plan(stops));
 });
+test('a pin away from roads asks to move the pins, and other service errors still name the connection', async () => {
+  const plan400 = body => new Router({fetcher: async () => new Response(body, {status: 400})}).plan(plan.waypoints);
+  for (const code of ['NoSegment', 'NoRoute']) await assert.rejects(plan400(JSON.stringify({code, message: 'Could not find a matching segment for coordinate 0'})), /^Error: No drivable route found\. Move the pins closer/);
+  for (const body of ['', '<html>Bad Request</html>', JSON.stringify({code: 'TooBig'})]) await assert.rejects(plan400(body), /Check your internet connection.*HTTP 400\.$/);
+});
 
 async function fixture(t, platform = 'ios', connection = 'usb') {
   const phone = { id: `${platform}:USB123`, serial: 'USB123', platform, name: 'Test phone', connection, state: 'ready' };
